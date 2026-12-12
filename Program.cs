@@ -1,21 +1,27 @@
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using PortafolioApi.Data;
 using PortafolioApi.Repositories;
 using PortafolioApi.Services;
 using QuestPDF.Infrastructure;
 
+AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", true);
+
 var builder = WebApplication.CreateBuilder(args);
+
+// ==========================================
+// PUERTO RAILWAY
+// ==========================================
+
+var port = Environment.GetEnvironmentVariable("PORT") ?? "8080";
+builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
 
 // ==========================================
 // BASE DE DATOS
 // ==========================================
 
-var connectionString =
-    builder.Configuration["DATABASE_URL"]
-    ?? builder.Configuration.GetConnectionString("DefaultConnection")
-    ?? throw new InvalidOperationException(
-        "No se encontró la cadena de conexión."
-    );
+var connectionString = BuildConnectionString(builder.Configuration);
 
 builder.Services.AddDbContext<PortafolioDbContext>(options =>
     options.UseNpgsql(connectionString)
@@ -88,15 +94,6 @@ var app = builder.Build();
 
 
 // ==========================================
-// PUERTO RAILWAY
-// ==========================================
-
-var port = Environment.GetEnvironmentVariable("PORT") ?? "8080";
-
-app.Urls.Add($"http://0.0.0.0:{port}");
-
-
-// ==========================================
 // MIDDLEWARE
 // ==========================================
 
@@ -109,9 +106,95 @@ app.UseAuthorization();
 
 app.MapControllers();
 
+app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
+
+app.MapGet("/health/db", async (PortafolioDbContext db) =>
+{
+    var canConnect = await db.Database.CanConnectAsync();
+    return canConnect
+        ? Results.Ok(new { status = "ok", database = "connected" })
+        : Results.Json(new { status = "error", database = "disconnected" }, statusCode: 503);
+});
+
 
 // ==========================================
 // RUN
 // ==========================================
 
 app.Run();
+
+
+static string BuildConnectionString(IConfiguration configuration)
+{
+    var raw = configuration["DATABASE_URL"];
+
+    if (string.IsNullOrWhiteSpace(raw))
+    {
+        raw = configuration.GetConnectionString("DefaultConnection");
+    }
+
+    if (!string.IsNullOrWhiteSpace(raw))
+    {
+        raw = raw.Trim().Trim('"', '\'');
+
+        if (raw.StartsWith("postgres://", StringComparison.OrdinalIgnoreCase) ||
+            raw.StartsWith("postgresql://", StringComparison.OrdinalIgnoreCase))
+        {
+            var uri = new Uri(raw);
+            var csb = new NpgsqlConnectionStringBuilder
+            {
+                Host = uri.Host,
+                Port = uri.Port > 0 ? uri.Port : 5432,
+                Database = Uri.UnescapeDataString(uri.AbsolutePath.TrimStart('/')),
+                SslMode = SslMode.Prefer
+            };
+
+            if (!string.IsNullOrEmpty(uri.UserInfo))
+            {
+                var userInfo = uri.UserInfo.Split(':', 2);
+                csb.Username = Uri.UnescapeDataString(userInfo[0]);
+                if (userInfo.Length > 1)
+                {
+                    csb.Password = Uri.UnescapeDataString(userInfo[1]);
+                }
+            }
+
+            if (!string.IsNullOrEmpty(uri.Query))
+            {
+                var query = QueryHelpers.ParseQuery(uri.Query);
+                if (query.TryGetValue("sslmode", out var sslModeValues))
+                {
+                    var sslModeRaw = sslModeValues.ToString().Replace("-", "");
+                    if (Enum.TryParse<SslMode>(sslModeRaw, ignoreCase: true, out var sslMode))
+                    {
+                        csb.SslMode = sslMode;
+                    }
+                }
+            }
+
+            return csb.ConnectionString;
+        }
+
+        return raw;
+    }
+
+    var pgHost = configuration["PGHOST"];
+    if (!string.IsNullOrWhiteSpace(pgHost))
+    {
+        var csb = new NpgsqlConnectionStringBuilder
+        {
+            Host = pgHost.Trim(),
+            Port = int.TryParse(configuration["PGPORT"], out var pgPort) ? pgPort : 5432,
+            Database = configuration["PGDATABASE"] ?? "railway",
+            Username = configuration["PGUSER"] ?? "postgres",
+            Password = configuration["PGPASSWORD"] ?? string.Empty,
+            SslMode = SslMode.Prefer
+        };
+
+        return csb.ConnectionString;
+    }
+
+    throw new InvalidOperationException(
+        "No se encontró la cadena de conexión. Configura DATABASE_URL, ConnectionStrings__DefaultConnection o PGHOST/PGPORT/PGDATABASE/PGUSER/PGPASSWORD."
+    );
+}

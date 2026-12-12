@@ -28,6 +28,11 @@ FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS final
 
 WORKDIR /app
 
+# Dependencias nativas y fuentes para QuestPDF en Linux
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libfontconfig1 fonts-liberation \
+    && rm -rf /var/lib/apt/lists/*
+
 # Copiar la aplicación compilada
 COPY --from=build /app/publish .
 

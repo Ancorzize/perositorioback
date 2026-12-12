@@ -22,7 +22,7 @@ public class PdfService : IPdfService
 
                 page.DefaultTextStyle(x =>
                     x.FontSize(10)
-                     .FontFamily("Arial"));
+                     .FontFamily("Lato"));
 
                 page.Content().Column(col =>
                 {
