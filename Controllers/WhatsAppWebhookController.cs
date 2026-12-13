@@ -299,7 +299,7 @@ public class WhatsAppWebhookController : ControllerBase
         {
             await _whatsAppService.SendTextMessageAsync(
                 adminNumber,
-                "🔍 Buscando vacantes en español (Get on Board, Remotive y Arbeitnow)... Te aviso en unos segundos.",
+                "🔍 Buscando vacantes en Colombia y LATAM (Computrabajo, Get on Board y RSS Colombia)... Te aviso en unos segundos.",
                 cancellationToken: cancellationToken);
 
             _ = Task.Run(() => RunManualSearchInBackgroundAsync(adminNumber));
@@ -511,8 +511,10 @@ public class WhatsAppWebhookController : ControllerBase
         else
         {
             sb.AppendLine($"*Último escaneo ({lastRun.ExecutedAtUtc:yyyy-MM-dd HH:mm} UTC):*");
-            sb.AppendLine($"• Traídas por Get on Board: *{lastRun.GetOnBoardFetched}*");
-            sb.AppendLine($"• Traídas por otras fuentes (Remotive/Arbeitnow): *{lastRun.OtherSourcesFetched}*");
+            sb.AppendLine($"• Computrabajo CO: *{lastRun.ComputrabajoFetched}* (detalles leídos: *{lastRun.ComputrabajoDetailsFetched}*)");
+            sb.AppendLine($"• Get on Board: *{lastRun.GetOnBoardFetched}*");
+            sb.AppendLine($"• RSS Colombia (Magneto/ElEmpleo/LinkedIn): *{lastRun.ColombiaRssFetched}*");
+            sb.AppendLine($"• Otras fuentes (Remotive/Arbeitnow): *{lastRun.OtherSourcesFetched}*");
             sb.AppendLine($"• Descartadas por duplicados (lote/BD): *{lastRun.DiscardedByDuplicate}*");
             sb.AppendLine($"• Descartadas por idioma / inglés excluyente: *{lastRun.DiscardedByLanguageOrEnglish}*");
             sb.AppendLine($"• Descartadas por ubicación / stack / fecha: *{lastRun.DiscardedByLocationOrStack}*");

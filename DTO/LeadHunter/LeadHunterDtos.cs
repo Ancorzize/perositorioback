@@ -17,6 +17,9 @@ public class ScrapedJobDto
 public class JobScrapeStatsDto
 {
     public int GetOnBoardFetched { get; set; }
+    public int ComputrabajoFetched { get; set; }
+    public int ComputrabajoDetailsFetched { get; set; }
+    public int ColombiaRssFetched { get; set; }
     public int OtherSourcesFetched { get; set; }
     public int DiscardedByDuplicate { get; set; }
     public int DiscardedByLanguageOrEnglish { get; set; }
@@ -45,6 +48,9 @@ public class LeadHunterLastRunDiagnosticsDto
 {
     public DateTime ExecutedAtUtc { get; set; }
     public int GetOnBoardFetched { get; set; }
+    public int ComputrabajoFetched { get; set; }
+    public int ComputrabajoDetailsFetched { get; set; }
+    public int ColombiaRssFetched { get; set; }
     public int OtherSourcesFetched { get; set; }
     public int DiscardedByDuplicate { get; set; }
     public int DiscardedByLanguageOrEnglish { get; set; }

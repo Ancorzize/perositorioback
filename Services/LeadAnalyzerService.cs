@@ -61,12 +61,16 @@ public class LeadAnalyzerService : ILeadAnalyzerService
 
     public async Task<LeadAnalysisRunResultDto> AnalyzeAndSaveLeadsAsync(CancellationToken cancellationToken = default)
     {
-        var scrapeResult = await _scraperService.FetchRelevantJobsWithStatsAsync(cancellationToken);
+        var scrapeResult = await _scraperService.ScrapeAllJobsAsync(cancellationToken);
         var scrapedJobs = scrapeResult.Jobs;
 
         var result = new LeadAnalysisRunResultDto
         {
-            ScrapedCount = scrapeResult.Stats.GetOnBoardFetched + scrapeResult.Stats.OtherSourcesFetched,
+            ScrapedCount =
+                scrapeResult.Stats.GetOnBoardFetched +
+                scrapeResult.Stats.ComputrabajoFetched +
+                scrapeResult.Stats.ColombiaRssFetched +
+                scrapeResult.Stats.OtherSourcesFetched,
             ScrapeStats = scrapeResult.Stats
         };
 
@@ -167,6 +171,9 @@ public class LeadAnalyzerService : ILeadAnalyzerService
         {
             ExecutedAtUtc = DateTime.UtcNow,
             GetOnBoardFetched = scrapeResult.Stats.GetOnBoardFetched,
+            ComputrabajoFetched = scrapeResult.Stats.ComputrabajoFetched,
+            ComputrabajoDetailsFetched = scrapeResult.Stats.ComputrabajoDetailsFetched,
+            ColombiaRssFetched = scrapeResult.Stats.ColombiaRssFetched,
             OtherSourcesFetched = scrapeResult.Stats.OtherSourcesFetched,
             DiscardedByDuplicate = scrapeResult.Stats.DiscardedByDuplicate,
             DiscardedByLanguageOrEnglish = scrapeResult.Stats.DiscardedByLanguageOrEnglish,
