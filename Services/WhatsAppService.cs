@@ -26,18 +26,36 @@ public class WhatsAppService : IWhatsAppService
         _logger = logger;
     }
 
-    public async Task SendTextMessageAsync(
+    public async Task<WhatsAppSendResult> SendTextMessageAsync(
         string toPhoneNumber,
         string message,
+        bool throwOnError = true,
         CancellationToken cancellationToken = default)
     {
         var accessToken = _configuration["WhatsApp:AccessToken"]?.Trim();
         var phoneNumberId = _configuration["WhatsApp:PhoneNumberId"]?.Trim();
 
+        var tokenPreview = string.IsNullOrEmpty(accessToken)
+            ? "<VACÍO/NULL>"
+            : accessToken.Length <= 10
+                ? $"{accessToken} (len={accessToken.Length})"
+                : $"{accessToken[..10]}... (len={accessToken.Length})";
+
+        var url = $"{GraphApiBaseUrl}/{Uri.EscapeDataString(phoneNumberId ?? string.Empty)}/messages";
+
+        Console.WriteLine($"[WA-SEND] URL: {url} | PhoneNumberId: '{phoneNumberId ?? "<VACÍO>"}' | TokenPreview: {tokenPreview} | To: '{toPhoneNumber}'");
+        _logger.LogInformation(
+            "[WA-SEND] URL: {Url} | PhoneNumberId: {PhoneNumberId} | TokenPreview: {TokenPreview} | To: {To}",
+            url,
+            phoneNumberId ?? "<VACÍO>",
+            tokenPreview,
+            toPhoneNumber);
+
         if (string.IsNullOrWhiteSpace(accessToken) || string.IsNullOrWhiteSpace(phoneNumberId))
         {
-            throw new InvalidOperationException(
-                "Falta configurar 'WhatsApp:AccessToken' y/o 'WhatsApp:PhoneNumberId'.");
+            const string missingMsg = "Falta configurar 'WhatsApp:AccessToken' y/o 'WhatsApp:PhoneNumberId'.";
+            Console.WriteLine($"[WA-SEND] ERROR CONFIG: {missingMsg}");
+            throw new InvalidOperationException(missingMsg);
         }
 
         var normalizedTo = NormalizePhone(toPhoneNumber);
@@ -65,7 +83,6 @@ public class WhatsAppService : IWhatsAppService
             }
         };
 
-        var url = $"{GraphApiBaseUrl}/{Uri.EscapeDataString(phoneNumberId)}/messages";
         using var request = new HttpRequestMessage(HttpMethod.Post, url)
         {
             Content = JsonContent.Create(payload)
@@ -74,18 +91,24 @@ public class WhatsAppService : IWhatsAppService
 
         var client = _httpClientFactory.CreateClient(HttpClientName);
         using var response = await client.SendAsync(request, cancellationToken);
+        var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+        var statusCode = (int)response.StatusCode;
 
-        if (!response.IsSuccessStatusCode)
+        Console.WriteLine($"[WA-SEND] Meta StatusCode: {statusCode} | ResponseBody: {responseBody}");
+        _logger.LogInformation(
+            "[WA-SEND] Meta StatusCode: {StatusCode} | ResponseBody: {ResponseBody}",
+            statusCode,
+            responseBody);
+
+        var result = new WhatsAppSendResult(statusCode, responseBody, response.IsSuccessStatusCode);
+
+        if (!response.IsSuccessStatusCode && throwOnError)
         {
-            var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
-            _logger.LogWarning(
-                "Error al enviar mensaje de WhatsApp. StatusCode: {StatusCode}. Detalle: {ErrorBody}",
-                (int)response.StatusCode,
-                errorBody);
-
             throw new InvalidOperationException(
-                $"WhatsApp Cloud API devolvió error HTTP {(int)response.StatusCode}.");
+                $"WhatsApp Cloud API devolvió error HTTP {statusCode}: {responseBody}");
         }
+
+        return result;
     }
 
     public async Task NotifyNewLeadAsync(JobLead lead, CancellationToken cancellationToken = default)
@@ -95,6 +118,7 @@ public class WhatsAppService : IWhatsAppService
         var adminNumber = NormalizePhone(_configuration["WhatsApp:AllowedAdminNumber"]);
         if (string.IsNullOrWhiteSpace(adminNumber))
         {
+            Console.WriteLine($"[WA-NOTIFY] Omitido para lead #{lead.Id}: 'WhatsApp:AllowedAdminNumber' está vacío.");
             _logger.LogWarning("No se notificó el lead {LeadId} porque 'WhatsApp:AllowedAdminNumber' no está configurado.", lead.Id);
             return;
         }
@@ -126,7 +150,7 @@ public class WhatsAppService : IWhatsAppService
         sb.AppendLine($"• `editar {lead.Id}: hazlo más corto`");
         sb.Append($"• `correo {lead.Id}: rrhh@empresa.com`");
 
-        await SendTextMessageAsync(adminNumber, sb.ToString(), cancellationToken);
+        await SendTextMessageAsync(adminNumber, sb.ToString(), cancellationToken: cancellationToken);
     }
 
     public static string NormalizePhone(string? phone)

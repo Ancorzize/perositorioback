@@ -58,6 +58,9 @@ public class WhatsAppWebhookController : ControllerBase
     {
         var expectedToken = _configuration["WhatsApp:VerifyToken"]?.Trim();
 
+        Console.WriteLine($"[WA-WEBHOOK-GET] mode='{mode}' | verifyTokenProvided={!string.IsNullOrWhiteSpace(verifyToken)} | expectedConfigured={!string.IsNullOrWhiteSpace(expectedToken)}");
+        _logger.LogInformation("[WA-WEBHOOK-GET] Solicitud de verificación de webhook. mode={Mode}", mode);
+
         if (!string.Equals(mode, "subscribe", StringComparison.Ordinal) ||
             string.IsNullOrWhiteSpace(expectedToken) ||
             string.IsNullOrWhiteSpace(verifyToken))
@@ -65,11 +68,7 @@ public class WhatsAppWebhookController : ControllerBase
             return StatusCode(StatusCodes.Status403Forbidden);
         }
 
-        var expectedBytes = Encoding.UTF8.GetBytes(expectedToken);
-        var providedBytes = Encoding.UTF8.GetBytes(verifyToken.Trim());
-
-        if (expectedBytes.Length != providedBytes.Length ||
-            !CryptographicOperations.FixedTimeEquals(expectedBytes, providedBytes))
+        if (!ConstantTimeEquals(expectedToken, verifyToken.Trim()))
         {
             return StatusCode(StatusCodes.Status403Forbidden);
         }
@@ -78,53 +77,207 @@ public class WhatsAppWebhookController : ControllerBase
     }
 
     [HttpPost]
-    public async Task<IActionResult> ReceiveWebhook(
-        [FromBody] JsonElement payload,
-        CancellationToken cancellationToken)
+    public async Task<IActionResult> ReceiveWebhook(CancellationToken cancellationToken)
     {
-        var allowedAdminNumber = WhatsAppService.NormalizePhone(_configuration["WhatsApp:AllowedAdminNumber"]);
-        if (string.IsNullOrWhiteSpace(allowedAdminNumber))
+        using var reader = new StreamReader(Request.Body, Encoding.UTF8);
+        var rawBody = await reader.ReadToEndAsync(cancellationToken);
+
+        Console.WriteLine($"[WA-WEBHOOK-POST] RawBody recibido: {rawBody}");
+        _logger.LogInformation("[WA-WEBHOOK-POST] RawBody recibido: {RawBody}", rawBody);
+
+        var rawAllowedAdmin = _configuration["WhatsApp:AllowedAdminNumber"];
+        var allowedAdminNumber = WhatsAppService.NormalizePhone(rawAllowedAdmin);
+
+        Console.WriteLine($"[WA-WEBHOOK-POST] AllowedAdminNumber configurado: raw='{rawAllowedAdmin ?? "<VACÍO>"}' | normalizado='{allowedAdminNumber}'");
+        _logger.LogInformation("[WA-WEBHOOK-POST] AllowedAdminNumber normalizado: {AllowedAdmin}", allowedAdminNumber);
+
+        if (string.IsNullOrWhiteSpace(rawBody))
         {
+            Console.WriteLine("[WA-WEBHOOK-POST] Ignorado: el cuerpo de la petición llegó vacío.");
             return Ok();
         }
 
-        var incomingMessages = ExtractIncomingTextMessages(payload);
-        if (incomingMessages.Count == 0)
+        JsonDocument jsonDoc;
+        try
         {
+            jsonDoc = JsonDocument.Parse(rawBody);
+        }
+        catch (JsonException ex)
+        {
+            Console.WriteLine($"[WA-WEBHOOK-POST] Ignorado: JSON inválido ({ex.Message}).");
+            _logger.LogWarning(ex, "[WA-WEBHOOK-POST] JSON inválido recibido en el webhook.");
             return Ok();
         }
 
-        foreach (var msg in incomingMessages)
+        using (jsonDoc)
         {
-            // Seguridad estricta: ignorar cualquier número distinto al administrador autorizado
-            var sender = WhatsAppService.NormalizePhone(msg.From);
-            if (!string.Equals(sender, allowedAdminNumber, StringComparison.Ordinal))
+            var payload = jsonDoc.RootElement;
+            var hasStatuses = ContainsStatuses(payload);
+            var incomingMessages = ExtractIncomingTextMessages(payload);
+
+            if (incomingMessages.Count == 0)
             {
-                continue;
+                if (hasStatuses)
+                {
+                    Console.WriteLine("[WA-WEBHOOK-POST] Ignorado: el payload es una notificación de estado (statuses: sent/delivered/read), no un mensaje entrante.");
+                    _logger.LogInformation("[WA-WEBHOOK-POST] Ignorado: payload de tipo statuses.");
+                }
+                else
+                {
+                    Console.WriteLine("[WA-WEBHOOK-POST] Ignorado: el payload no contiene mensajes de tipo 'text' en entry[].changes[].value.messages[].");
+                    _logger.LogInformation("[WA-WEBHOOK-POST] Ignorado: sin mensajes de texto en el payload.");
+                }
+
+                return Ok();
             }
 
-            // Deduplicación ante reintentos del webhook de Meta
-            if (!string.IsNullOrWhiteSpace(msg.MessageId))
+            if (string.IsNullOrWhiteSpace(allowedAdminNumber))
             {
-                var dedupeKey = $"wa_msg_{msg.MessageId}";
-                if (_cache.TryGetValue(dedupeKey, out _))
+                Console.WriteLine("[WA-WEBHOOK-POST] Ignorado: 'WhatsApp:AllowedAdminNumber' no está configurado en el servidor.");
+                _logger.LogWarning("[WA-WEBHOOK-POST] Ignorado: WhatsApp:AllowedAdminNumber no está configurado.");
+                return Ok();
+            }
+
+            foreach (var msg in incomingMessages)
+            {
+                var sender = WhatsAppService.NormalizePhone(msg.From);
+
+                Console.WriteLine($"[WA-WEBHOOK-POST] Mensaje extraído -> fromRaw='{msg.From}' | fromNorm='{sender}' | messageId='{msg.MessageId}' | text='{msg.Text}' | allowedAdmin='{allowedAdminNumber}'");
+                _logger.LogInformation(
+                    "[WA-WEBHOOK-POST] Mensaje extraído -> from={From} | messageId={MessageId} | text={Text} | allowedAdmin={AllowedAdmin}",
+                    sender,
+                    msg.MessageId,
+                    msg.Text,
+                    allowedAdminNumber);
+
+                // Seguridad estricta: ignorar cualquier número distinto al administrador autorizado
+                if (!string.Equals(sender, allowedAdminNumber, StringComparison.Ordinal))
+                {
+                    Console.WriteLine($"[WA-WEBHOOK-POST] Ignorado por seguridad: remitente '{sender}' NO coincide exactamente con AllowedAdminNumber '{allowedAdminNumber}'.");
+                    _logger.LogWarning(
+                        "[WA-WEBHOOK-POST] Ignorado: remitente {Sender} no coincide con AllowedAdminNumber {AllowedAdmin}.",
+                        sender,
+                        allowedAdminNumber);
                     continue;
+                }
 
-                _cache.Set(dedupeKey, true, TimeSpan.FromMinutes(10));
-            }
+                // Deduplicación ante reintentos del webhook de Meta
+                if (!string.IsNullOrWhiteSpace(msg.MessageId))
+                {
+                    var dedupeKey = $"wa_msg_{msg.MessageId}";
+                    if (_cache.TryGetValue(dedupeKey, out _))
+                    {
+                        Console.WriteLine($"[WA-WEBHOOK-POST] Ignorado: mensaje duplicado ya procesado (MessageId='{msg.MessageId}').");
+                        continue;
+                    }
 
-            try
-            {
-                await RouteCommandAsync(sender, msg.Text.Trim(), cancellationToken);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                _logger.LogError(ex, "Error procesando comando de WhatsApp: {Text}", msg.Text);
-                await SafeReplyAsync(sender, $"⚠️ Ocurrió un error procesando el comando: {ex.Message}", cancellationToken);
+                    _cache.Set(dedupeKey, true, TimeSpan.FromMinutes(10));
+                }
+
+                try
+                {
+                    Console.WriteLine($"[WA-WEBHOOK-POST] Ejecutando comando '{msg.Text.Trim()}' para '{sender}'...");
+                    await RouteCommandAsync(sender, msg.Text.Trim(), cancellationToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Console.WriteLine($"[WA-WEBHOOK-POST] ERROR procesando comando '{msg.Text}': {ex}");
+                    _logger.LogError(ex, "Error procesando comando de WhatsApp: {Text}", msg.Text);
+                    await SafeReplyAsync(sender, $"⚠️ Ocurrió un error procesando el comando: {ex.Message}", cancellationToken);
+                }
             }
         }
 
         return Ok();
+    }
+
+    [HttpPost("/api/whatsapp/test-send")]
+    public async Task<IActionResult> TestSend(
+        [FromQuery(Name = "token")] string? queryToken,
+        CancellationToken cancellationToken)
+    {
+        if (!IsAuthorizedForTestSend(queryToken))
+        {
+            return Unauthorized(new
+            {
+                message = "No autorizado. Envía el header 'X-Admin-Key' (Admin:ApiKey) o '?token=' (WhatsApp:VerifyToken)."
+            });
+        }
+
+        var adminNumber = WhatsAppService.NormalizePhone(_configuration["WhatsApp:AllowedAdminNumber"]);
+        if (string.IsNullOrWhiteSpace(adminNumber))
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new
+            {
+                message = "Falta configurar 'WhatsApp:AllowedAdminNumber' en Railway."
+            });
+        }
+
+        try
+        {
+            var result = await _whatsAppService.SendTextMessageAsync(
+                adminNumber,
+                "Prueba desde Railway OK",
+                throwOnError: false,
+                cancellationToken: cancellationToken);
+
+            object parsedMetaResponse;
+            try
+            {
+                parsedMetaResponse = JsonSerializer.Deserialize<JsonElement>(result.ResponseBody);
+            }
+            catch
+            {
+                parsedMetaResponse = result.ResponseBody;
+            }
+
+            return StatusCode(result.StatusCode, new
+            {
+                to = adminNumber,
+                metaStatusCode = result.StatusCode,
+                metaResponse = parsedMetaResponse
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[WA-TEST-SEND] ERROR: {ex}");
+            return StatusCode(StatusCodes.Status500InternalServerError, new
+            {
+                message = ex.Message
+            });
+        }
+    }
+
+    private bool IsAuthorizedForTestSend(string? queryToken)
+    {
+        var adminKey = _configuration["Admin:ApiKey"]?.Trim();
+        var providedAdminKey = Request.Headers["X-Admin-Key"].FirstOrDefault()?.Trim();
+
+        if (!string.IsNullOrWhiteSpace(adminKey) &&
+            !string.IsNullOrWhiteSpace(providedAdminKey) &&
+            ConstantTimeEquals(adminKey, providedAdminKey))
+        {
+            return true;
+        }
+
+        var verifyToken = _configuration["WhatsApp:VerifyToken"]?.Trim();
+        if (!string.IsNullOrWhiteSpace(verifyToken) &&
+            !string.IsNullOrWhiteSpace(queryToken) &&
+            ConstantTimeEquals(verifyToken, queryToken.Trim()))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool ConstantTimeEquals(string expected, string provided)
+    {
+        var expectedBytes = Encoding.UTF8.GetBytes(expected);
+        var providedBytes = Encoding.UTF8.GetBytes(provided);
+
+        return expectedBytes.Length == providedBytes.Length &&
+               CryptographicOperations.FixedTimeEquals(expectedBytes, providedBytes);
     }
 
     private async Task RouteCommandAsync(string adminNumber, string text, CancellationToken cancellationToken)
@@ -137,7 +290,7 @@ public class WhatsAppWebhookController : ControllerBase
         // 1. ayuda / hola
         if (lower is "ayuda" or "hola" or "help" or "menu" or "menú")
         {
-            await _whatsAppService.SendTextMessageAsync(adminNumber, BuildHelpMessage(), cancellationToken);
+            await _whatsAppService.SendTextMessageAsync(adminNumber, BuildHelpMessage(), cancellationToken: cancellationToken);
             return;
         }
 
@@ -147,7 +300,7 @@ public class WhatsAppWebhookController : ControllerBase
             await _whatsAppService.SendTextMessageAsync(
                 adminNumber,
                 "🔍 Buscando vacantes nuevas en Remotive y Arbeitnow... Te aviso en unos segundos.",
-                cancellationToken);
+                cancellationToken: cancellationToken);
 
             _ = Task.Run(() => RunManualSearchInBackgroundAsync(adminNumber));
             return;
@@ -197,7 +350,7 @@ public class WhatsAppWebhookController : ControllerBase
         await _whatsAppService.SendTextMessageAsync(
             adminNumber,
             "❓ Comando no reconocido. Escribe *ayuda* para ver los comandos disponibles.",
-            cancellationToken);
+            cancellationToken: cancellationToken);
     }
 
     private async Task RunManualSearchInBackgroundAsync(string adminNumber)
@@ -219,10 +372,11 @@ public class WhatsAppWebhookController : ControllerBase
                 ? $"✅ Escaneo finalizado. Se analizaron *{result.AnalyzedCount}* ofertas nuevas y se encontraron *{result.SavedCount}* leads con score ≥ 7."
                 : $"ℹ️ Escaneo finalizado. Se revisaron *{result.ScrapedCount}* vacantes (*{result.AnalyzedCount}* nuevas analizadas) y no hubo nuevos leads con score ≥ 7.";
 
-            await whatsApp.SendTextMessageAsync(adminNumber, summary, CancellationToken.None);
+            await whatsApp.SendTextMessageAsync(adminNumber, summary, cancellationToken: CancellationToken.None);
         }
         catch (Exception ex)
         {
+            Console.WriteLine($"[WA-SEARCH] ERROR en búsqueda manual: {ex}");
             _logger.LogError(ex, "Error en la búsqueda manual de LeadHunter desde WhatsApp.");
             try
             {
@@ -231,7 +385,7 @@ public class WhatsAppWebhookController : ControllerBase
                 await whatsApp.SendTextMessageAsync(
                     adminNumber,
                     $"⚠️ Ocurrió un error al buscar vacantes: {ex.Message}",
-                    CancellationToken.None);
+                    cancellationToken: CancellationToken.None);
             }
             catch
             {
@@ -255,7 +409,7 @@ public class WhatsAppWebhookController : ControllerBase
             await _whatsAppService.SendTextMessageAsync(
                 adminNumber,
                 "📭 No tienes leads pendientes de aprobación. Escribe *buscar* para escanear nuevas vacantes.",
-                cancellationToken);
+                cancellationToken: cancellationToken);
             return;
         }
 
@@ -276,7 +430,7 @@ public class WhatsAppWebhookController : ControllerBase
         sb.AppendLine();
         sb.Append("Usa `enviar {id}`, `ignorar {id}`, `correo {id}: email` o `editar {id}: instrucción`.");
 
-        await _whatsAppService.SendTextMessageAsync(adminNumber, sb.ToString(), cancellationToken);
+        await _whatsAppService.SendTextMessageAsync(adminNumber, sb.ToString(), cancellationToken: cancellationToken);
     }
 
     private async Task HandleEnviarAsync(string adminNumber, int leadId, CancellationToken cancellationToken)
@@ -287,7 +441,7 @@ public class WhatsAppWebhookController : ControllerBase
             await _whatsAppService.SendTextMessageAsync(
                 adminNumber,
                 $"❌ No encontré ningún lead con el ID *#{leadId}*.",
-                cancellationToken);
+                cancellationToken: cancellationToken);
             return;
         }
 
@@ -296,7 +450,7 @@ public class WhatsAppWebhookController : ControllerBase
             await _whatsAppService.SendTextMessageAsync(
                 adminNumber,
                 $"ℹ️ El lead *#{lead.Id}* ({lead.Company}) ya fue enviado anteriormente ({lead.SentAt:yyyy-MM-dd HH:mm} UTC).",
-                cancellationToken);
+                cancellationToken: cancellationToken);
             return;
         }
 
@@ -306,7 +460,7 @@ public class WhatsAppWebhookController : ControllerBase
                 adminNumber,
                 $"⚠️ El lead *#{lead.Id}* ({lead.Company} - {lead.Title}) no tiene correo registrado.\n" +
                 $"Asígnalo primero con:\n`correo {lead.Id}: email@dominio.com`",
-                cancellationToken);
+                cancellationToken: cancellationToken);
             return;
         }
 
@@ -315,7 +469,7 @@ public class WhatsAppWebhookController : ControllerBase
         await _whatsAppService.SendTextMessageAsync(
             adminNumber,
             $"✅ *Correo enviado* para el lead *#{lead.Id}*\n🏢 {lead.Company} — {lead.Title}\n📧 Enviado a: {lead.ContactEmail}",
-            cancellationToken);
+            cancellationToken: cancellationToken);
     }
 
     private async Task HandleIgnorarAsync(string adminNumber, int leadId, CancellationToken cancellationToken)
@@ -326,7 +480,7 @@ public class WhatsAppWebhookController : ControllerBase
             await _whatsAppService.SendTextMessageAsync(
                 adminNumber,
                 $"❌ No encontré ningún lead con el ID *#{leadId}*.",
-                cancellationToken);
+                cancellationToken: cancellationToken);
             return;
         }
 
@@ -336,7 +490,7 @@ public class WhatsAppWebhookController : ControllerBase
         await _whatsAppService.SendTextMessageAsync(
             adminNumber,
             $"🗑️ Lead *#{lead.Id}* ({lead.Company} — {lead.Title}) marcado como *Ignorado*.",
-            cancellationToken);
+            cancellationToken: cancellationToken);
     }
 
     private async Task HandleCorreoAsync(string adminNumber, int leadId, string email, CancellationToken cancellationToken)
@@ -346,7 +500,7 @@ public class WhatsAppWebhookController : ControllerBase
             await _whatsAppService.SendTextMessageAsync(
                 adminNumber,
                 $"⚠️ El correo `{email}` no tiene un formato válido. Ejemplo: `correo {leadId}: rrhh@empresa.com`",
-                cancellationToken);
+                cancellationToken: cancellationToken);
             return;
         }
 
@@ -356,7 +510,7 @@ public class WhatsAppWebhookController : ControllerBase
             await _whatsAppService.SendTextMessageAsync(
                 adminNumber,
                 $"❌ No encontré ningún lead con el ID *#{leadId}*.",
-                cancellationToken);
+                cancellationToken: cancellationToken);
             return;
         }
 
@@ -367,7 +521,7 @@ public class WhatsAppWebhookController : ControllerBase
             adminNumber,
             $"✅ Correo del lead *#{lead.Id}* ({lead.Company}) actualizado a `{lead.ContactEmail}`.\n" +
             $"Ya está listo para enviar con: `enviar {lead.Id}`",
-            cancellationToken);
+            cancellationToken: cancellationToken);
     }
 
     private async Task HandleEditarAsync(
@@ -382,7 +536,7 @@ public class WhatsAppWebhookController : ControllerBase
             await _whatsAppService.SendTextMessageAsync(
                 adminNumber,
                 $"❌ No encontré ningún lead con el ID *#{leadId}*.",
-                cancellationToken);
+                cancellationToken: cancellationToken);
             return;
         }
 
@@ -400,17 +554,18 @@ public class WhatsAppWebhookController : ControllerBase
             $"*Borrador:*\n{updatedLead.DraftEmailBody}\n\n" +
             $"Confirma con `enviar {updatedLead.Id}`, vuelve a ajustar con `editar {updatedLead.Id}: ...` o descarta con `ignorar {updatedLead.Id}`.";
 
-        await _whatsAppService.SendTextMessageAsync(adminNumber, preview, cancellationToken);
+        await _whatsAppService.SendTextMessageAsync(adminNumber, preview, cancellationToken: cancellationToken);
     }
 
     private async Task SafeReplyAsync(string to, string text, CancellationToken cancellationToken)
     {
         try
         {
-            await _whatsAppService.SendTextMessageAsync(to, text, cancellationToken);
+            await _whatsAppService.SendTextMessageAsync(to, text, cancellationToken: cancellationToken);
         }
         catch (Exception ex)
         {
+            Console.WriteLine($"[WA-WEBHOOK-POST] No se pudo enviar respuesta de error por WhatsApp: {ex.Message}");
             _logger.LogWarning(ex, "No se pudo enviar respuesta de error por WhatsApp.");
         }
     }
@@ -428,6 +583,36 @@ public class WhatsAppWebhookController : ControllerBase
 • `editar {id}: instrucción` — Reescribe el borrador con IA según tu indicación.
 • `ayuda` — Muestra este menú.
 """;
+    }
+
+    private static bool ContainsStatuses(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object ||
+            !payload.TryGetProperty("entry", out var entries) ||
+            entries.ValueKind != JsonValueKind.Array)
+        {
+            return false;
+        }
+
+        foreach (var entry in entries.EnumerateArray())
+        {
+            if (!entry.TryGetProperty("changes", out var changes) ||
+                changes.ValueKind != JsonValueKind.Array)
+                continue;
+
+            foreach (var change in changes.EnumerateArray())
+            {
+                if (change.TryGetProperty("value", out var value) &&
+                    value.TryGetProperty("statuses", out var statuses) &&
+                    statuses.ValueKind == JsonValueKind.Array &&
+                    statuses.GetArrayLength() > 0)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private static List<IncomingWhatsAppMessage> ExtractIncomingTextMessages(JsonElement payload)
@@ -461,7 +646,10 @@ public class WhatsAppWebhookController : ControllerBase
                         : null;
 
                     if (!string.Equals(type, "text", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Console.WriteLine($"[WA-WEBHOOK-POST] Mensaje omitido por tipo distinto a 'text': type='{type ?? "<NULL>"}'");
                         continue;
+                    }
 
                     var from = message.TryGetProperty("from", out var fromProp) && fromProp.ValueKind == JsonValueKind.String
                         ? fromProp.GetString()
