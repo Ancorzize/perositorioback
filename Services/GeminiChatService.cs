@@ -9,7 +9,9 @@ namespace PortafolioApi.Services;
 public class GeminiChatService : IGeminiChatService
 {
     public const string HttpClientName = "Gemini";
-    private const string EndpointBase = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent";
+    private const string ApiBaseUrl = "https://generativelanguage.googleapis.com/v1beta/models";
+    private const string DefaultModel = "gemini-3.5-flash-lite";
+    private const string FallbackModel = "gemini-3.5-flash";
     private const int MaxHistoryMessages = 4;
     private const int MaxHistoryItemChars = 500;
 
@@ -35,11 +37,14 @@ public class GeminiChatService : IGeminiChatService
         IReadOnlyList<ChatHistoryMessageDto>? history,
         CancellationToken cancellationToken = default)
     {
-        var apiKey = _configuration["Gemini:ApiKey"]?.Trim();
+        var apiKey = _configuration["Gemini:ApiKey"]?.Trim().Trim('"', '\'');
         if (string.IsNullOrWhiteSpace(apiKey))
         {
             throw new InvalidOperationException("No se encontró la configuración 'Gemini:ApiKey'.");
         }
+
+        var configuredModel = _configuration["Gemini:Model"]?.Trim();
+        var model = string.IsNullOrWhiteSpace(configuredModel) ? DefaultModel : configuredModel;
 
         var portfolioContext = await _contextService.GetContextAsync(cancellationToken);
         var systemPrompt = BuildSystemPrompt(portfolioContext);
@@ -61,15 +66,52 @@ public class GeminiChatService : IGeminiChatService
         };
 
         var client = _httpClientFactory.CreateClient(HttpClientName);
-        var requestUrl = $"{EndpointBase}?key={Uri.EscapeDataString(apiKey)}";
 
-        using var response = await client.PostAsJsonAsync(requestUrl, payload, cancellationToken);
+        using var response = await PostToGeminiAsync(client, model, apiKey, payload, cancellationToken);
 
+        if (response.StatusCode == HttpStatusCode.NotFound &&
+            !string.Equals(model, FallbackModel, StringComparison.OrdinalIgnoreCase))
+        {
+            _logger.LogWarning(
+                "Modelo '{Model}' devolvió 404 en Gemini API. Reintentando con '{FallbackModel}'.",
+                model,
+                FallbackModel);
+
+            using var fallbackResponse = await PostToGeminiAsync(client, FallbackModel, apiKey, payload, cancellationToken);
+            return await HandleGeminiResponseAsync(fallbackResponse, FallbackModel, cancellationToken);
+        }
+
+        return await HandleGeminiResponseAsync(response, model, cancellationToken);
+    }
+
+    private static async Task<HttpResponseMessage> PostToGeminiAsync(
+        HttpClient client,
+        string model,
+        string apiKey,
+        GeminiRequestPayload payload,
+        CancellationToken cancellationToken)
+    {
+        var requestUrl = $"{ApiBaseUrl}/{Uri.EscapeDataString(model)}:generateContent";
+        using var request = new HttpRequestMessage(HttpMethod.Post, requestUrl)
+        {
+            Content = JsonContent.Create(payload)
+        };
+        request.Headers.Add("x-goog-api-key", apiKey);
+
+        return await client.SendAsync(request, cancellationToken);
+    }
+
+    private async Task<string> HandleGeminiResponseAsync(
+        HttpResponseMessage response,
+        string model,
+        CancellationToken cancellationToken)
+    {
         if (!response.IsSuccessStatusCode)
         {
             var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
             _logger.LogWarning(
-                "Error al llamar a Gemini API. StatusCode: {StatusCode}. Detalle: {ErrorBody}",
+                "Error al llamar a Gemini API (modelo: {Model}). StatusCode: {StatusCode}. Detalle: {ErrorBody}",
+                model,
                 (int)response.StatusCode,
                 errorBody);
 
@@ -130,13 +172,29 @@ CONTEXTO:
                 .TakeLast(MaxHistoryMessages)
                 .ToList();
 
-            // Gemini espera que el historial inicie con un turno de "user"
-            while (sanitized.Count > 0 && sanitized[0].Role != "user")
+            // Garantizar alternancia estricta user -> model y evitar dos "user" seguidos
+            var alternating = new List<(string Role, string Text)>();
+            foreach (var item in sanitized)
             {
-                sanitized.RemoveAt(0);
+                if (alternating.Count == 0)
+                {
+                    if (item.Role != "user")
+                        continue;
+                    alternating.Add((item.Role!, item.Text));
+                }
+                else if (alternating[^1].Role != item.Role)
+                {
+                    alternating.Add((item.Role!, item.Text));
+                }
             }
 
-            foreach (var item in sanitized)
+            // El historial previo debe terminar en "model" porque enseguida agregamos el nuevo turno "user"
+            if (alternating.Count > 0 && alternating[^1].Role == "user")
+            {
+                alternating.RemoveAt(alternating.Count - 1);
+            }
+
+            foreach (var item in alternating)
             {
                 contents.Add(new GeminiContent
                 {
