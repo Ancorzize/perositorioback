@@ -7,10 +7,12 @@ namespace PortafolioApi.Services;
 public class EstudioService : IEstudioService
 {
     private readonly IEstudioRepository _repository;
+    private readonly IPortfolioContextService _contextService;
 
-    public EstudioService(IEstudioRepository repository)
+    public EstudioService(IEstudioRepository repository, IPortfolioContextService contextService)
     {
         _repository = repository;
+        _contextService = contextService;
     }
 
     public async Task<List<EstudioResponseDto>> GetAllAsync()
@@ -29,6 +31,7 @@ public class EstudioService : IEstudioService
     {
         var entity = EstudioMapper.ToEntity(dto);
         var created = await _repository.CreateAsync(entity);
+        _contextService.InvalidateCache();
         return EstudioMapper.ToDto(created);
     }
 
@@ -41,6 +44,7 @@ public class EstudioService : IEstudioService
         entity.UpdatedAt = DateTime.Now;
 
         await _repository.UpdateAsync(entity);
+        _contextService.InvalidateCache();
         return true;
     }
 
@@ -50,6 +54,7 @@ public class EstudioService : IEstudioService
         if (entity is null) return false;
 
         await _repository.DeleteAsync(entity);
+        _contextService.InvalidateCache();
         return true;
     }
 }

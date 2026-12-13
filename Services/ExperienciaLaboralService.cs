@@ -7,10 +7,12 @@ namespace PortafolioApi.Services;
 public class ExperienciaLaboralService : IExperienciaLaboralService
 {
     private readonly IExperienciaLaboralRepository _repository;
+    private readonly IPortfolioContextService _contextService;
 
-    public ExperienciaLaboralService(IExperienciaLaboralRepository repository)
+    public ExperienciaLaboralService(IExperienciaLaboralRepository repository, IPortfolioContextService contextService)
     {
         _repository = repository;
+        _contextService = contextService;
     }
 
     public async Task<List<ExperienciaLaboralResponseDto>> GetAllAsync()
@@ -29,6 +31,7 @@ public class ExperienciaLaboralService : IExperienciaLaboralService
     {
         var entity = ExperienciaLaboralMapper.ToEntity(dto);
         var created = await _repository.CreateAsync(entity);
+        _contextService.InvalidateCache();
         return ExperienciaLaboralMapper.ToDto(created);
     }
 
@@ -41,6 +44,7 @@ public class ExperienciaLaboralService : IExperienciaLaboralService
         entity.UpdatedAt = DateTime.Now;
 
         await _repository.UpdateAsync(entity);
+        _contextService.InvalidateCache();
         return true;
     }
 
@@ -50,6 +54,7 @@ public class ExperienciaLaboralService : IExperienciaLaboralService
         if (entity is null) return false;
 
         await _repository.DeleteAsync(entity);
+        _contextService.InvalidateCache();
         return true;
     }
 }

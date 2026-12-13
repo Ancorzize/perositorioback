@@ -7,10 +7,12 @@ namespace PortafolioApi.Services;
 public class DatosPersonalesService : IDatosPersonalesService
 {
     private readonly IDatosPersonalesRepository _repository;
+    private readonly IPortfolioContextService _contextService;
 
-    public DatosPersonalesService(IDatosPersonalesRepository repository)
+    public DatosPersonalesService(IDatosPersonalesRepository repository, IPortfolioContextService contextService)
     {
         _repository = repository;
+        _contextService = contextService;
     }
 
     public async Task<List<DatosPersonalesResponseDto>> GetAllAsync()
@@ -29,6 +31,7 @@ public class DatosPersonalesService : IDatosPersonalesService
     {
         var entity = DatosPersonalesMapper.ToEntity(dto);
         var created = await _repository.CreateAsync(entity);
+        _contextService.InvalidateCache();
         return DatosPersonalesMapper.ToDto(created);
     }
 
@@ -41,6 +44,7 @@ public class DatosPersonalesService : IDatosPersonalesService
         entity.UpdatedAt = DateTime.Now;
 
         await _repository.UpdateAsync(entity);
+        _contextService.InvalidateCache();
         return true;
     }
 
@@ -50,6 +54,7 @@ public class DatosPersonalesService : IDatosPersonalesService
         if (entity is null) return false;
 
         await _repository.DeleteAsync(entity);
+        _contextService.InvalidateCache();
         return true;
     }
 }

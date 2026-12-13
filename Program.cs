@@ -1,6 +1,10 @@
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using PortafolioApi.Controllers;
 using PortafolioApi.Data;
 using PortafolioApi.Repositories;
 using PortafolioApi.Services;
@@ -53,6 +57,55 @@ builder.Services.AddScoped<IFotoService, FotoService>();
 
 builder.Services.AddScoped<IHojaVidaService, HojaVidaService>();
 builder.Services.AddScoped<IPdfService, PdfService>();
+builder.Services.AddScoped<IPortfolioContextService, PortfolioContextService>();
+builder.Services.AddScoped<IGeminiChatService, GeminiChatService>();
+
+
+// ==========================================
+// CACHE / HTTP CLIENT / RATE LIMITING
+// ==========================================
+
+builder.Services.AddMemoryCache();
+
+builder.Services.AddHttpClient(GeminiChatService.HttpClientName, client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(25);
+});
+
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.KnownNetworks.Clear();
+    options.KnownProxies.Clear();
+});
+
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+
+    options.OnRejected = async (context, cancellationToken) =>
+    {
+        context.HttpContext.Response.ContentType = "application/json";
+        await context.HttpContext.Response.WriteAsJsonAsync(
+            new { message = "Has superado el límite de 8 peticiones por minuto. Intenta nuevamente en un momento." },
+            cancellationToken);
+    };
+
+    options.AddPolicy(PortfolioChatController.RateLimitPolicyName, httpContext =>
+    {
+        var clientIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+
+        return RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: clientIp,
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 8,
+                Window = TimeSpan.FromMinutes(1),
+                QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                QueueLimit = 0
+            });
+    });
+});
 
 
 // ==========================================
@@ -97,10 +150,14 @@ var app = builder.Build();
 // MIDDLEWARE
 // ==========================================
 
+app.UseForwardedHeaders();
+
 app.UseSwagger();
 app.UseSwaggerUI();
 
 app.UseCors("AllowAll");
+
+app.UseRateLimiter();
 
 app.UseAuthorization();
 

@@ -7,10 +7,12 @@ namespace PortafolioApi.Services;
 public class TecnologiaService : ITecnologiaService
 {
     private readonly ITecnologiaRepository _repository;
+    private readonly IPortfolioContextService _contextService;
 
-    public TecnologiaService(ITecnologiaRepository repository)
+    public TecnologiaService(ITecnologiaRepository repository, IPortfolioContextService contextService)
     {
         _repository = repository;
+        _contextService = contextService;
     }
 
     public async Task<List<TecnologiaResponseDto>> GetAllAsync()
@@ -29,6 +31,7 @@ public class TecnologiaService : ITecnologiaService
     {
         var entity = TecnologiaMapper.ToEntity(dto);
         var created = await _repository.CreateAsync(entity);
+        _contextService.InvalidateCache();
         return TecnologiaMapper.ToDto(created);
     }
 
@@ -41,6 +44,7 @@ public class TecnologiaService : ITecnologiaService
         entity.UpdatedAt = DateTime.Now;
 
         await _repository.UpdateAsync(entity);
+        _contextService.InvalidateCache();
         return true;
     }
 
@@ -50,6 +54,7 @@ public class TecnologiaService : ITecnologiaService
         if (entity is null) return false;
 
         await _repository.DeleteAsync(entity);
+        _contextService.InvalidateCache();
         return true;
     }
 }
