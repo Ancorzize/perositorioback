@@ -7,18 +7,21 @@ namespace PortafolioApi.Services;
 public class RedSocialService : IRedSocialService
 {
     private readonly IRedSocialRepository _repository;
-    private readonly IPortfolioContextService _contextService;
+    private readonly IPortfolioCacheService _cache;
 
-    public RedSocialService(IRedSocialRepository repository, IPortfolioContextService contextService)
+    public RedSocialService(IRedSocialRepository repository, IPortfolioCacheService cache)
     {
         _repository = repository;
-        _contextService = contextService;
+        _cache = cache;
     }
 
-    public async Task<List<RedSocialResponseDto>> GetAllAsync()
+    public Task<List<RedSocialResponseDto>> GetAllAsync()
     {
-        var items = await _repository.GetAllAsync();
-        return items.Select(RedSocialMapper.ToDto).ToList();
+        return _cache.GetOrCreateAsync(PortfolioCacheKeys.Redes, async () =>
+        {
+            var items = await _repository.GetAllAsync();
+            return items.Select(RedSocialMapper.ToDto).ToList();
+        });
     }
 
     public async Task<RedSocialResponseDto?> GetByIdAsync(long id)
@@ -31,7 +34,7 @@ public class RedSocialService : IRedSocialService
     {
         var entity = RedSocialMapper.ToEntity(dto);
         var created = await _repository.CreateAsync(entity);
-        _contextService.InvalidateCache();
+        _cache.InvalidateAll();
         return RedSocialMapper.ToDto(created);
     }
 
@@ -44,7 +47,7 @@ public class RedSocialService : IRedSocialService
         entity.UpdatedAt = DateTime.Now;
 
         await _repository.UpdateAsync(entity);
-        _contextService.InvalidateCache();
+        _cache.InvalidateAll();
         return true;
     }
 
@@ -54,7 +57,7 @@ public class RedSocialService : IRedSocialService
         if (entity is null) return false;
 
         await _repository.DeleteAsync(entity);
-        _contextService.InvalidateCache();
+        _cache.InvalidateAll();
         return true;
     }
 }

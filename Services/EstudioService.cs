@@ -7,18 +7,21 @@ namespace PortafolioApi.Services;
 public class EstudioService : IEstudioService
 {
     private readonly IEstudioRepository _repository;
-    private readonly IPortfolioContextService _contextService;
+    private readonly IPortfolioCacheService _cache;
 
-    public EstudioService(IEstudioRepository repository, IPortfolioContextService contextService)
+    public EstudioService(IEstudioRepository repository, IPortfolioCacheService cache)
     {
         _repository = repository;
-        _contextService = contextService;
+        _cache = cache;
     }
 
-    public async Task<List<EstudioResponseDto>> GetAllAsync()
+    public Task<List<EstudioResponseDto>> GetAllAsync()
     {
-        var items = await _repository.GetAllAsync();
-        return items.Select(EstudioMapper.ToDto).ToList();
+        return _cache.GetOrCreateAsync(PortfolioCacheKeys.Estudios, async () =>
+        {
+            var items = await _repository.GetAllAsync();
+            return items.Select(EstudioMapper.ToDto).ToList();
+        });
     }
 
     public async Task<EstudioResponseDto?> GetByIdAsync(long id)
@@ -31,7 +34,7 @@ public class EstudioService : IEstudioService
     {
         var entity = EstudioMapper.ToEntity(dto);
         var created = await _repository.CreateAsync(entity);
-        _contextService.InvalidateCache();
+        _cache.InvalidateAll();
         return EstudioMapper.ToDto(created);
     }
 
@@ -44,7 +47,7 @@ public class EstudioService : IEstudioService
         entity.UpdatedAt = DateTime.Now;
 
         await _repository.UpdateAsync(entity);
-        _contextService.InvalidateCache();
+        _cache.InvalidateAll();
         return true;
     }
 
@@ -54,7 +57,7 @@ public class EstudioService : IEstudioService
         if (entity is null) return false;
 
         await _repository.DeleteAsync(entity);
-        _contextService.InvalidateCache();
+        _cache.InvalidateAll();
         return true;
     }
 }

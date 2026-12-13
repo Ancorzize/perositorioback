@@ -7,11 +7,19 @@ public class HojaVidaController : ControllerBase
 {
     private readonly IHojaVidaService _service;
     private readonly IPdfService _pdfService;
+    private readonly IPortfolioCacheService _cache;
+    private readonly IAnalyticsService _analyticsService;
 
-    public HojaVidaController(IHojaVidaService service, IPdfService pdfService)
+    public HojaVidaController(
+        IHojaVidaService service,
+        IPdfService pdfService,
+        IPortfolioCacheService cache,
+        IAnalyticsService analyticsService)
     {
         _service = service;
         _pdfService = pdfService;
+        _cache = cache;
+        _analyticsService = analyticsService;
     }
 
     [HttpGet]
@@ -22,10 +30,21 @@ public class HojaVidaController : ControllerBase
     }
 
     [HttpGet("pdf")]
-    public async Task<IActionResult> GetPdf()
+    public async Task<IActionResult> GetPdf(CancellationToken cancellationToken)
     {
-        var data = await _service.GetHojaVidaAsync();
-        var pdf = _pdfService.GenerarPdfHojaVida(data);
+        var pdf = await _cache.GetOrCreateAsync(PortfolioCacheKeys.HojaVidaPdf, async () =>
+        {
+            var data = await _service.GetHojaVidaAsync();
+            return _pdfService.GenerarPdfHojaVida(data);
+        });
+
+        await _analyticsService.RegistrarVisitaAsync(
+            evento: "descarga_pdf",
+            ruta: "/api/HojaVida/pdf",
+            referrer: Request.Headers.Referer.ToString(),
+            ip: HttpContext.Connection.RemoteIpAddress?.ToString(),
+            userAgent: Request.Headers.UserAgent.ToString(),
+            cancellationToken: cancellationToken);
 
         return File(pdf, "application/pdf", "HojaVida.pdf");
     }

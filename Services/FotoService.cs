@@ -7,16 +7,21 @@ namespace PortafolioApi.Services;
 public class FotoService : IFotoService
 {
     private readonly IFotoRepository _repository;
+    private readonly IPortfolioCacheService _cache;
 
-    public FotoService(IFotoRepository repository)
+    public FotoService(IFotoRepository repository, IPortfolioCacheService cache)
     {
         _repository = repository;
+        _cache = cache;
     }
 
-    public async Task<List<FotoResponseDto>> GetAllAsync()
+    public Task<List<FotoResponseDto>> GetAllAsync()
     {
-        var items = await _repository.GetAllAsync();
-        return items.Select(FotoMapper.ToDto).ToList();
+        return _cache.GetOrCreateAsync(PortfolioCacheKeys.Fotos, async () =>
+        {
+            var items = await _repository.GetAllAsync();
+            return items.Select(FotoMapper.ToDto).ToList();
+        });
     }
 
     public async Task<FotoResponseDto?> GetByIdAsync(long id)
@@ -29,6 +34,7 @@ public class FotoService : IFotoService
     {
         var entity = FotoMapper.ToEntity(dto);
         var created = await _repository.CreateAsync(entity);
+        _cache.InvalidateAll();
         return FotoMapper.ToDto(created);
     }
 
@@ -41,6 +47,7 @@ public class FotoService : IFotoService
         entity.UpdatedAt = DateTime.Now;
 
         await _repository.UpdateAsync(entity);
+        _cache.InvalidateAll();
         return true;
     }
 
@@ -50,6 +57,7 @@ public class FotoService : IFotoService
         if (entity is null) return false;
 
         await _repository.DeleteAsync(entity);
+        _cache.InvalidateAll();
         return true;
     }
 }

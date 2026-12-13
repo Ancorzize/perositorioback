@@ -7,18 +7,21 @@ namespace PortafolioApi.Services;
 public class ExperienciaLaboralService : IExperienciaLaboralService
 {
     private readonly IExperienciaLaboralRepository _repository;
-    private readonly IPortfolioContextService _contextService;
+    private readonly IPortfolioCacheService _cache;
 
-    public ExperienciaLaboralService(IExperienciaLaboralRepository repository, IPortfolioContextService contextService)
+    public ExperienciaLaboralService(IExperienciaLaboralRepository repository, IPortfolioCacheService cache)
     {
         _repository = repository;
-        _contextService = contextService;
+        _cache = cache;
     }
 
-    public async Task<List<ExperienciaLaboralResponseDto>> GetAllAsync()
+    public Task<List<ExperienciaLaboralResponseDto>> GetAllAsync()
     {
-        var items = await _repository.GetAllAsync();
-        return items.Select(ExperienciaLaboralMapper.ToDto).ToList();
+        return _cache.GetOrCreateAsync(PortfolioCacheKeys.Experiencias, async () =>
+        {
+            var items = await _repository.GetAllAsync();
+            return items.Select(ExperienciaLaboralMapper.ToDto).ToList();
+        });
     }
 
     public async Task<ExperienciaLaboralResponseDto?> GetByIdAsync(long id)
@@ -31,7 +34,7 @@ public class ExperienciaLaboralService : IExperienciaLaboralService
     {
         var entity = ExperienciaLaboralMapper.ToEntity(dto);
         var created = await _repository.CreateAsync(entity);
-        _contextService.InvalidateCache();
+        _cache.InvalidateAll();
         return ExperienciaLaboralMapper.ToDto(created);
     }
 
@@ -44,7 +47,7 @@ public class ExperienciaLaboralService : IExperienciaLaboralService
         entity.UpdatedAt = DateTime.Now;
 
         await _repository.UpdateAsync(entity);
-        _contextService.InvalidateCache();
+        _cache.InvalidateAll();
         return true;
     }
 
@@ -54,7 +57,7 @@ public class ExperienciaLaboralService : IExperienciaLaboralService
         if (entity is null) return false;
 
         await _repository.DeleteAsync(entity);
-        _contextService.InvalidateCache();
+        _cache.InvalidateAll();
         return true;
     }
 }

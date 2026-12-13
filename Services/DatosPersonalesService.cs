@@ -7,18 +7,21 @@ namespace PortafolioApi.Services;
 public class DatosPersonalesService : IDatosPersonalesService
 {
     private readonly IDatosPersonalesRepository _repository;
-    private readonly IPortfolioContextService _contextService;
+    private readonly IPortfolioCacheService _cache;
 
-    public DatosPersonalesService(IDatosPersonalesRepository repository, IPortfolioContextService contextService)
+    public DatosPersonalesService(IDatosPersonalesRepository repository, IPortfolioCacheService cache)
     {
         _repository = repository;
-        _contextService = contextService;
+        _cache = cache;
     }
 
-    public async Task<List<DatosPersonalesResponseDto>> GetAllAsync()
+    public Task<List<DatosPersonalesResponseDto>> GetAllAsync()
     {
-        var items = await _repository.GetAllAsync();
-        return items.Select(DatosPersonalesMapper.ToDto).ToList();
+        return _cache.GetOrCreateAsync(PortfolioCacheKeys.DatosPersonales, async () =>
+        {
+            var items = await _repository.GetAllAsync();
+            return items.Select(DatosPersonalesMapper.ToDto).ToList();
+        });
     }
 
     public async Task<DatosPersonalesResponseDto?> GetByIdAsync(long id)
@@ -31,7 +34,7 @@ public class DatosPersonalesService : IDatosPersonalesService
     {
         var entity = DatosPersonalesMapper.ToEntity(dto);
         var created = await _repository.CreateAsync(entity);
-        _contextService.InvalidateCache();
+        _cache.InvalidateAll();
         return DatosPersonalesMapper.ToDto(created);
     }
 
@@ -44,7 +47,7 @@ public class DatosPersonalesService : IDatosPersonalesService
         entity.UpdatedAt = DateTime.Now;
 
         await _repository.UpdateAsync(entity);
-        _contextService.InvalidateCache();
+        _cache.InvalidateAll();
         return true;
     }
 
@@ -54,7 +57,7 @@ public class DatosPersonalesService : IDatosPersonalesService
         if (entity is null) return false;
 
         await _repository.DeleteAsync(entity);
-        _contextService.InvalidateCache();
+        _cache.InvalidateAll();
         return true;
     }
 }

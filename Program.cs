@@ -55,17 +55,24 @@ builder.Services.AddScoped<ITecnologiaService, TecnologiaService>();
 builder.Services.AddScoped<IRedSocialService, RedSocialService>();
 builder.Services.AddScoped<IFotoService, FotoService>();
 
+builder.Services.AddSingleton<IPortfolioCacheService, PortfolioCacheService>();
 builder.Services.AddScoped<IHojaVidaService, HojaVidaService>();
 builder.Services.AddScoped<IPdfService, PdfService>();
 builder.Services.AddScoped<IPortfolioContextService, PortfolioContextService>();
 builder.Services.AddScoped<IGeminiChatService, GeminiChatService>();
+builder.Services.AddScoped<IAnalyticsService, AnalyticsService>();
 
 
 // ==========================================
-// CACHE / HTTP CLIENT / RATE LIMITING
+// CACHE / COMPRESIÓN / HTTP CLIENT / RATE LIMITING
 // ==========================================
 
 builder.Services.AddMemoryCache();
+
+builder.Services.AddResponseCompression(options =>
+{
+    options.EnableForHttps = true;
+});
 
 builder.Services.AddHttpClient(GeminiChatService.HttpClientName, client =>
 {
@@ -100,6 +107,21 @@ builder.Services.AddRateLimiter(options =>
             factory: _ => new FixedWindowRateLimiterOptions
             {
                 PermitLimit = 8,
+                Window = TimeSpan.FromMinutes(1),
+                QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                QueueLimit = 0
+            });
+    });
+
+    options.AddPolicy(AnalyticsController.VisitRateLimitPolicyName, httpContext =>
+    {
+        var clientIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+
+        return RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: clientIp,
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 20,
                 Window = TimeSpan.FromMinutes(1),
                 QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
                 QueueLimit = 0
@@ -152,10 +174,31 @@ var app = builder.Build();
 
 app.UseForwardedHeaders();
 
+app.UseResponseCompression();
+
 app.UseSwagger();
 app.UseSwaggerUI();
 
 app.UseCors("AllowAll");
+
+app.Use(async (context, next) =>
+{
+    if (HttpMethods.IsGet(context.Request.Method) &&
+        context.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase))
+    {
+        if (context.Request.Path.StartsWithSegments("/api/analytics", StringComparison.OrdinalIgnoreCase) ||
+            context.Request.Path.Equals("/api/HojaVida/pdf", StringComparison.OrdinalIgnoreCase))
+        {
+            context.Response.Headers.CacheControl = "no-store";
+        }
+        else
+        {
+            context.Response.Headers.CacheControl = "public, max-age=3600";
+        }
+    }
+
+    await next();
+});
 
 app.UseRateLimiter();
 

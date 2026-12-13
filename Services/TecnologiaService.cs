@@ -7,18 +7,21 @@ namespace PortafolioApi.Services;
 public class TecnologiaService : ITecnologiaService
 {
     private readonly ITecnologiaRepository _repository;
-    private readonly IPortfolioContextService _contextService;
+    private readonly IPortfolioCacheService _cache;
 
-    public TecnologiaService(ITecnologiaRepository repository, IPortfolioContextService contextService)
+    public TecnologiaService(ITecnologiaRepository repository, IPortfolioCacheService cache)
     {
         _repository = repository;
-        _contextService = contextService;
+        _cache = cache;
     }
 
-    public async Task<List<TecnologiaResponseDto>> GetAllAsync()
+    public Task<List<TecnologiaResponseDto>> GetAllAsync()
     {
-        var items = await _repository.GetAllAsync();
-        return items.Select(TecnologiaMapper.ToDto).ToList();
+        return _cache.GetOrCreateAsync(PortfolioCacheKeys.Tecnologias, async () =>
+        {
+            var items = await _repository.GetAllAsync();
+            return items.Select(TecnologiaMapper.ToDto).ToList();
+        });
     }
 
     public async Task<TecnologiaResponseDto?> GetByIdAsync(long id)
@@ -31,7 +34,7 @@ public class TecnologiaService : ITecnologiaService
     {
         var entity = TecnologiaMapper.ToEntity(dto);
         var created = await _repository.CreateAsync(entity);
-        _contextService.InvalidateCache();
+        _cache.InvalidateAll();
         return TecnologiaMapper.ToDto(created);
     }
 
@@ -44,7 +47,7 @@ public class TecnologiaService : ITecnologiaService
         entity.UpdatedAt = DateTime.Now;
 
         await _repository.UpdateAsync(entity);
-        _contextService.InvalidateCache();
+        _cache.InvalidateAll();
         return true;
     }
 
@@ -54,7 +57,7 @@ public class TecnologiaService : ITecnologiaService
         if (entity is null) return false;
 
         await _repository.DeleteAsync(entity);
-        _contextService.InvalidateCache();
+        _cache.InvalidateAll();
         return true;
     }
 }

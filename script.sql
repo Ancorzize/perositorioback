@@ -605,3 +605,421 @@ SELECT id, nombre, tipo, nivel, orden
 FROM tecnologias
 WHERE orden >= 28
 ORDER BY orden;
+
+CREATE TABLE IF NOT EXISTS chat_logs (
+    id BIGSERIAL PRIMARY KEY,
+    mensaje_usuario VARCHAR(300) NOT NULL,
+    respuesta_modelo TEXT NOT NULL,
+    ip VARCHAR(64),
+    user_agent VARCHAR(500),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_logs_created_at
+    ON chat_logs (created_at DESC);
+
+CREATE TABLE IF NOT EXISTS visitas_portafolio (
+    id BIGSERIAL PRIMARY KEY,
+    evento VARCHAR(50) NOT NULL DEFAULT 'home',
+    ruta VARCHAR(200),
+    referrer VARCHAR(500),
+    ip VARCHAR(64),
+    user_agent VARCHAR(500),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_visitas_portafolio_created_at
+    ON visitas_portafolio (created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_visitas_portafolio_evento
+    ON visitas_portafolio (evento);
+
+
+
+BEGIN;
+
+-- =========================================================
+-- 1. CREACIÓN DE LA TABLA
+-- =========================================================
+
+CREATE TABLE IF NOT EXISTS proyecto (
+    id BIGSERIAL PRIMARY KEY,
+    nombre VARCHAR(150) NOT NULL,
+    descripcion TEXT,
+    fecha DATE,
+    url_demo VARCHAR(500),
+    url_repositorio VARCHAR(500),
+    imagen_base64 TEXT,
+    mime_type VARCHAR(100),
+    destacado BOOLEAN NOT NULL DEFAULT FALSE,
+    orden INT NOT NULL DEFAULT 0,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- =========================================================
+-- 2. ÍNDICES
+-- =========================================================
+
+-- Evitar proyectos duplicados ignorando mayúsculas,
+-- minúsculas y espacios al inicio o al final.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_proyecto_nombre_normalizado
+ON proyecto (LOWER(BTRIM(nombre)));
+
+-- Optimizar consultas de proyectos destacados.
+CREATE INDEX IF NOT EXISTS idx_proyecto_destacado
+ON proyecto (destacado)
+WHERE destacado = TRUE;
+
+-- Optimizar el orden de presentación del portafolio.
+CREATE INDEX IF NOT EXISTS idx_proyecto_orden
+ON proyecto (orden, id);
+
+-- =========================================================
+-- 3. REGISTRO Y ACTUALIZACIÓN DE PROYECTOS
+-- =========================================================
+
+INSERT INTO proyecto (
+    nombre,
+    descripcion,
+    fecha,
+    url_demo,
+    url_repositorio,
+    destacado,
+    orden
+)
+VALUES
+
+(
+    'Validador de integraciones de casinos – VirtualSoft',
+
+    $desc$
+Diseño y desarrollo desde cero de una plataforma de automatización y validación de APIs para las integraciones de proveedores internacionales de juegos de casino de VirtualSoft.
+
+La solución permite verificar el correcto funcionamiento de los servicios y endpoints que intervienen en las integraciones entre plataformas de casino y proveedores externos, garantizando la estabilidad de las operaciones después de implementar cambios, actualizaciones o nuevas integraciones.
+
+El sistema fue construido paso a paso utilizando JavaScript e integrando Postman y Newman para automatizar la ejecución de colecciones de pruebas, validar escenarios transaccionales e identificar errores, inconsistencias y posibles regresiones.
+
+PRINCIPALES FUNCIONALIDADES:
+
+- Diseño e implementación de una solución de validación automatizada desde cero.
+- Integración de Postman y Newman para ejecutar colecciones de pruebas mediante procesos automatizados.
+- Validación de APIs REST y estructuras de respuestas JSON.
+- Automatización de escenarios transaccionales de casino: autenticación, consulta de saldo, apuestas, premios y reversos.
+- Verificación de parámetros, encabezados HTTP, códigos de respuesta y estructuras de datos.
+- Validación de reglas de negocio y consistencia de las operaciones.
+- Detección temprana de errores y regresiones ocasionadas por cambios en las integraciones.
+- Estandarización de los procesos de validación para reducir la dependencia de pruebas manuales.
+- Facilitación del mantenimiento y la incorporación de nuevos proveedores.
+
+RESPONSABILIDADES:
+
+- Análisis de los flujos de comunicación de las integraciones.
+- Diseño de escenarios de validación.
+- Desarrollo de la lógica de automatización.
+- Integración de herramientas de ejecución de pruebas.
+- Implementación de validaciones y mecanismos de detección de errores.
+
+TECNOLOGÍAS:
+
+JavaScript, Postman, Newman, APIs REST, JSON y automatización de pruebas.
+$desc$,
+
+    DATE '2025-06-01',
+    NULL,
+    NULL,
+    TRUE,
+    1
+),
+
+(
+    'ERP para estaciones de servicio – GASSTATION',
+
+    $desc$
+Arquitectura, diseño y desarrollo integral de un sistema ERP especializado en la administración y operación de estaciones de servicio.
+
+Responsable del desarrollo de la solución de principio a fin, incluyendo levantamiento de requerimientos, arquitectura de software, backend, frontend, modelado y estructuración de bases de datos, infraestructura, despliegue y puesta en producción.
+
+La plataforma centraliza los procesos administrativos, comerciales y operativos de las estaciones de servicio, permitiendo gestionar las diferentes áreas del negocio desde un único sistema.
+
+PRINCIPALES MÓDULOS Y FUNCIONALIDADES:
+
+- Administración y configuración de estaciones de servicio.
+- Gestión de cajas, apertura y cierre de turnos.
+- Control de ventas de combustible y productos complementarios.
+- Administración de inventarios, entradas, salidas y movimientos de productos.
+- Gestión de lubricantes y productos de tienda.
+- Administración de usuarios, roles y permisos.
+- Generación de informes operativos, administrativos y financieros.
+- Integración con impresoras térmicas POS.
+- Integración con servicios de facturación electrónica.
+- Gestión de documentos electrónicos y procesos tributarios.
+- Desarrollo de aplicación móvil Android (APK).
+- Interfaces responsive para computadores, tabletas y dispositivos móviles.
+- Gestión de procesos operativos y trazabilidad de transacciones.
+
+RESPONSABILIDADES TÉCNICAS:
+
+- Diseño de arquitectura backend y frontend.
+- Desarrollo de APIs y lógica de negocio.
+- Diseño y estructuración de bases de datos relacionales.
+- Implementación de integraciones con servicios externos.
+- Desarrollo de interfaces web y funcionalidades móviles.
+- Configuración de infraestructura y ambientes de producción.
+- Despliegue, mantenimiento y evolución continua de la plataforma.
+
+RESULTADOS:
+
+Solución ERP desarrollada desde cero, implementada en ambientes productivos y actualmente utilizada por dos clientes del sector de estaciones de servicio.
+
+TECNOLOGÍAS:
+
+PHP, Laravel, React, PostgreSQL, Android, APIs REST, integración POS e infraestructura de despliegue.
+$desc$,
+
+    DATE '2024-01-01',
+    NULL,
+    NULL,
+    TRUE,
+    2
+),
+
+(
+    'Sistema de gestión escolar – Plataforma educativa multitenant',
+
+    $desc$
+Diseño y desarrollo Full Stack de una plataforma integral de gestión académica orientada a instituciones educativas, implementando una arquitectura multitenant que permite administrar múltiples instituciones desde una misma solución tecnológica, manteniendo la separación lógica y la integridad de la información de cada organización.
+
+Se implementó un mecanismo de aislamiento de datos mediante una llave identificadora de institución almacenada en la base de datos, utilizada para relacionar y segmentar los registros correspondientes a cada institución.
+
+La plataforma permite digitalizar y centralizar los procesos académicos y administrativos, facilitando la gestión institucional, el seguimiento del rendimiento estudiantil y la consulta de información por parte de docentes, estudiantes y personal administrativo.
+
+PRINCIPALES MÓDULOS Y FUNCIONALIDADES:
+
+- Arquitectura multitenant para administrar múltiples instituciones educativas.
+- Identificación y aislamiento lógico de información mediante llaves institucionales.
+- Gestión de instituciones y usuarios.
+- Administración de estudiantes, docentes y grupos académicos.
+- Gestión de asignaturas, períodos y actividades académicas.
+- Registro y administración de calificaciones.
+- Generación y consulta de boletines académicos.
+- Seguimiento del rendimiento y desempeño estudiantil.
+- Generación de informes académicos y administrativos.
+- Aplicación móvil Android (APK).
+- Diseño responsive para computadores, tabletas y dispositivos móviles.
+
+RESPONSABILIDADES TÉCNICAS:
+
+- Diseño de arquitectura de software.
+- Desarrollo backend y frontend.
+- Modelado y estructuración de bases de datos.
+- Implementación de mecanismos de segmentación y aislamiento de información.
+- Desarrollo de APIs REST e integración entre componentes.
+- Implementación de funcionalidades académicas y administrativas.
+
+TECNOLOGÍAS:
+
+PHP, Laravel, React, PostgreSQL, APIs REST y arquitectura multitenant.
+$desc$,
+
+    DATE '2023-01-01',
+    NULL,
+    NULL,
+    TRUE,
+    3
+),
+
+(
+    'Portafolio profesional – Plataforma personal y asistente virtual',
+
+    $desc$
+Diseño y desarrollo de una plataforma web personal orientada a presentar mi perfil profesional, experiencia laboral, conocimientos técnicos, trayectoria y proyectos desarrollados.
+
+La solución fue construida utilizando una arquitectura desacoplada entre backend y frontend, implementando servicios propios para administrar y exponer la información profesional.
+
+Adicionalmente, se incorporaron funcionalidades de automatización e inteligencia artificial para mejorar la interacción con los visitantes y facilitar el acceso a la información de mi perfil.
+
+PRINCIPALES FUNCIONALIDADES:
+
+- Presentación de perfil profesional y trayectoria laboral.
+- Visualización de experiencia, habilidades y tecnologías.
+- Portafolio dinámico de proyectos desarrollados.
+- Backend desarrollado desde cero utilizando C# y .NET, sin asistencia de inteligencia artificial.
+- Implementación y automatización de funcionalidades frontend con apoyo de herramientas de inteligencia artificial.
+- Generación dinámica de hoja de vida en formato PDF.
+- Integración de chatbot interactivo con inteligencia artificial para responder preguntas sobre experiencia, habilidades y proyectos.
+- Diseño responsive y experiencia de usuario adaptable a diferentes dispositivos.
+- Integración entre servicios backend y componentes frontend mediante APIs REST.
+
+RESPONSABILIDADES:
+
+- Diseño de arquitectura y estructura del proyecto.
+- Desarrollo completo del backend.
+- Diseño e implementación de servicios y endpoints.
+- Integración de la base de datos.
+- Implementación de funcionalidades frontend.
+- Integración de automatizaciones y funcionalidades de inteligencia artificial.
+
+TECNOLOGÍAS:
+
+C#, .NET, React, TypeScript, PostgreSQL, APIs REST, automatización e inteligencia artificial.
+$desc$,
+
+    DATE '2026-01-01',
+    'https://luisangelcordoba.com',
+    NULL,
+    TRUE,
+    4
+),
+
+(
+    'Microservicios y evolución de plataformas empresariales – Mantum Tecnología',
+
+    $desc$
+Participación en el desarrollo, mantenimiento, modernización y evolución de plataformas empresariales en Mantum Tecnología mediante la construcción de microservicios, implementación de nuevas funcionalidades, optimización de procesos y refactorización de componentes existentes.
+
+Desarrollo de soluciones orientadas a mejorar la eficiencia operativa, la integración entre sistemas y la gestión de información de diferentes áreas del negocio.
+
+PRINCIPALES PROYECTOS Y RESPONSABILIDADES:
+
+- Desarrollo de microservicios y APIs para diferentes procesos empresariales.
+- Implementación y optimización de flujos de trabajo (Workflows).
+- Desarrollo de funcionalidades para programas de fidelización de clientes.
+- Mejoras y optimización de procesos de inventario.
+- Refactorización y modernización de módulos del sistema de mantenimiento MantumCMMS.
+- Migración y evolución de componentes entre diferentes arquitecturas.
+- Integración de plataformas con sistemas de clientes externos.
+- Desarrollo, optimización y mantenimiento de bases de datos SQL Server y PostgreSQL.
+- Implementación de consultas, indexación y procesos de búsqueda utilizando Elasticsearch.
+- Corrección de errores y resolución de incidentes en ambientes productivos.
+- Diseño y mantenimiento de repositorios y componentes de acceso a datos.
+- Desarrollo de servicios orientados a mejorar la escalabilidad, mantenibilidad y reutilización del software.
+- Colaboración directa con equipos técnicos y áreas de desarrollo para analizar requerimientos e implementar soluciones.
+- Participación en procesos de evolución tecnológica y optimización de plataformas empresariales.
+
+TECNOLOGÍAS:
+
+PHP, Laravel, Zend Framework, React, JavaScript, Elasticsearch, SQL Server, PostgreSQL, APIs REST, microservicios y patrón Repository.
+$desc$,
+
+    DATE '2021-03-01',
+    NULL,
+    NULL,
+    TRUE,
+    5
+),
+
+(
+    'Integraciones internacionales, pasarelas de pago y facturación electrónica DIAN',
+
+    $desc$
+Experiencia en el diseño, desarrollo, implementación y mantenimiento de integraciones entre plataformas tecnológicas, proveedores internacionales de juegos de casino, pasarelas de pago y sistemas empresariales de diferentes sectores económicos.
+
+Participación directa en proyectos de integración con equipos de desarrollo, áreas técnicas y proveedores internacionales, trabajando en el análisis de documentación técnica, implementación de protocolos de comunicación, adaptación de estructuras de datos, mecanismos de autenticación y resolución de problemas de interoperabilidad.
+
+A. INTEGRACIONES CON PROVEEDORES INTERNACIONALES DE JUEGOS DE CASINO:
+
+Desarrollo de integraciones con proveedores internacionales de contenido y plataformas de juegos, implementando los servicios necesarios para la comunicación entre operadores de casino y proveedores externos.
+
+Proveedores integrados:
+
+- SOFTSWISS.
+- AVIATRIX.
+- BEON.
+- FACHAI.
+- SPADEGAMING.
+- SKIWIND.
+- PENKA.
+- PARLAYGAMES.
+
+B. INTEGRACIONES CON PASARELAS DE PAGO:
+
+Implementación de servicios de integración para el procesamiento de operaciones financieras, comunicación con plataformas de pago y gestión de respuestas transaccionales.
+
+Pasarelas y proveedores:
+
+- KUSHKI.
+- APPLEPAY.
+- KASHIO.
+- ALPS.
+
+C. INTEGRACIONES CON EMPRESAS Y CLIENTES CORPORATIVOS:
+
+Desarrollo de integraciones entre sistemas empresariales, plataformas de gestión y servicios externos para automatizar procesos operativos, administrativos y comerciales.
+
+Empresas y clientes:
+
+- Grupo BIOS.
+- Duratex.
+- SMITCO.
+- Central Ganadera.
+- Grupo Éxito.
+- Avinal.
+- Santa Fe.
+
+D. INTEGRACIONES CON FACTURACIÓN ELECTRÓNICA – DIAN:
+
+Desarrollo e implementación de funcionalidades relacionadas con la generación, transmisión y gestión de documentos electrónicos conforme a los requerimientos de facturación electrónica en Colombia.
+
+Documentos y procesos implementados:
+
+- Facturas electrónicas de venta.
+- Nómina electrónica.
+- Notas crédito.
+- Notas débito.
+- Documento soporte.
+- Procesos de generación y transmisión de documentos electrónicos.
+
+RESPONSABILIDADES TÉCNICAS:
+
+- Análisis de documentación técnica de proveedores.
+- Comunicación directa con equipos de desarrollo nacionales e internacionales.
+- Diseño e implementación de integraciones mediante APIs REST.
+- Consumo y exposición de servicios web.
+- Implementación de mecanismos de autenticación y validación.
+- Adaptación de estructuras JSON y contratos de comunicación.
+- Procesamiento y validación de respuestas de servicios externos.
+- Diagnóstico y resolución de errores de integración.
+- Implementación de soluciones para garantizar la interoperabilidad entre plataformas.
+
+TECNOLOGÍAS:
+
+PHP, Laravel, JavaScript, APIs REST, JSON, SQL Server, PostgreSQL e integración de servicios externos.
+$desc$,
+
+    DATE '2025-01-01',
+    NULL,
+    NULL,
+    TRUE,
+    6
+)
+
+ON CONFLICT ((LOWER(BTRIM(nombre))))
+DO UPDATE SET
+    descripcion = EXCLUDED.descripcion,
+    fecha = EXCLUDED.fecha,
+    url_demo = EXCLUDED.url_demo,
+    url_repositorio = EXCLUDED.url_repositorio,
+    destacado = EXCLUDED.destacado,
+    orden = EXCLUDED.orden,
+    updated_at = CURRENT_TIMESTAMP;
+
+-- =========================================================
+-- 4. VERIFICACIÓN DE LOS REGISTROS
+-- =========================================================
+
+SELECT
+    id,
+    nombre,
+    fecha,
+    destacado,
+    orden,
+    LENGTH(descripcion) AS largo_descripcion,
+    url_demo,
+    url_repositorio,
+    created_at,
+    updated_at
+FROM proyecto
+ORDER BY orden ASC, id ASC;
+
+COMMIT;

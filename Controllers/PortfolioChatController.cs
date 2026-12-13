@@ -12,13 +12,16 @@ public class PortfolioChatController : ControllerBase
     public const string RateLimitPolicyName = "PortfolioChatPolicy";
 
     private readonly IGeminiChatService _geminiChatService;
+    private readonly IAnalyticsService _analyticsService;
     private readonly ILogger<PortfolioChatController> _logger;
 
     public PortfolioChatController(
         IGeminiChatService geminiChatService,
+        IAnalyticsService analyticsService,
         ILogger<PortfolioChatController> logger)
     {
         _geminiChatService = geminiChatService;
+        _analyticsService = analyticsService;
         _logger = logger;
     }
 
@@ -45,6 +48,13 @@ public class PortfolioChatController : ControllerBase
                 trimmedMessage,
                 request.History,
                 cancellationToken);
+
+            await _analyticsService.RegistrarChatAsync(
+                mensajeUsuario: trimmedMessage,
+                respuestaModelo: reply,
+                ip: HttpContext.Connection.RemoteIpAddress?.ToString(),
+                userAgent: Request.Headers.UserAgent.ToString(),
+                cancellationToken: cancellationToken);
 
             return Ok(new PortfolioChatResponseDto { Reply = reply });
         }
