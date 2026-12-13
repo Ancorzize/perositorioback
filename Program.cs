@@ -61,6 +61,11 @@ builder.Services.AddScoped<IPdfService, PdfService>();
 builder.Services.AddScoped<IPortfolioContextService, PortfolioContextService>();
 builder.Services.AddScoped<IGeminiChatService, GeminiChatService>();
 builder.Services.AddScoped<IAnalyticsService, AnalyticsService>();
+builder.Services.AddScoped<IJobScraperService, JobScraperService>();
+builder.Services.AddScoped<ILeadAnalyzerService, LeadAnalyzerService>();
+builder.Services.AddScoped<IEmailSenderService, EmailSenderService>();
+builder.Services.AddScoped<IWhatsAppService, WhatsAppService>();
+builder.Services.AddHostedService<LeadHunterBackgroundService>();
 
 
 // ==========================================
@@ -77,6 +82,18 @@ builder.Services.AddResponseCompression(options =>
 builder.Services.AddHttpClient(GeminiChatService.HttpClientName, client =>
 {
     client.Timeout = TimeSpan.FromSeconds(25);
+});
+
+builder.Services.AddHttpClient(JobScraperService.HttpClientName, client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(20);
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("PortafolioLeadHunter/1.0 (+https://luisangelcordoba.com)");
+    client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+});
+
+builder.Services.AddHttpClient(WhatsAppService.HttpClientName, client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(20);
 });
 
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
@@ -187,6 +204,7 @@ app.Use(async (context, next) =>
         context.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase))
     {
         if (context.Request.Path.StartsWithSegments("/api/analytics", StringComparison.OrdinalIgnoreCase) ||
+            context.Request.Path.StartsWithSegments("/api/whatsapp", StringComparison.OrdinalIgnoreCase) ||
             context.Request.Path.Equals("/api/HojaVida/pdf", StringComparison.OrdinalIgnoreCase))
         {
             context.Response.Headers.CacheControl = "no-store";

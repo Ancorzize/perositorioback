@@ -20,6 +20,7 @@ public class PortafolioDbContext : DbContext
     public DbSet<Proyecto> Proyectos => Set<Proyecto>();
     public DbSet<ChatLog> ChatLogs => Set<ChatLog>();
     public DbSet<VisitaPortafolio> VisitasPortafolio => Set<VisitaPortafolio>();
+    public DbSet<JobLead> JobLeads => Set<JobLead>();
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -82,6 +83,15 @@ public class PortafolioDbContext : DbContext
         modelBuilder.Entity<VisitaPortafolio>(entity =>
         {
             entity.HasKey(e => e.Id);
+            entity.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
+        });
+
+        modelBuilder.Entity<JobLead>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.HasIndex(e => e.ExternalId).IsUnique();
+            entity.HasIndex(e => e.Status);
+            entity.Property(e => e.Status).HasConversion<string>().HasMaxLength(30);
             entity.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
         });
     }
