@@ -118,12 +118,12 @@ public class GeminiChatService : IGeminiChatService
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
                 throw new GeminiApiException(
-                    "El asistente alcanzó temporalmente el límite de consultas. Intenta nuevamente en unos segundos.",
+                    "Has enviado muchas consultas seguidas, intenta nuevamente en unos segundos.",
                     HttpStatusCode.TooManyRequests);
             }
 
             throw new GeminiApiException(
-                "No fue posible obtener una respuesta del asistente en este momento.",
+                "En este momento no pude responder tu mensaje. Intenta nuevamente en unos segundos.",
                 HttpStatusCode.BadGateway);
         }
 
@@ -133,7 +133,7 @@ public class GeminiChatService : IGeminiChatService
         var reply = ExtractReplyText(jsonDoc);
         if (string.IsNullOrWhiteSpace(reply))
         {
-            return "No encontré esa información en el portafolio. Puedes comunicarte directamente mediante los datos de contacto.";
+            return "Sobre ese tema prefiero que lo conversemos directamente. Puedes escribirme por correo o WhatsApp usando mis datos de contacto.";
         }
 
         return reply;
@@ -142,11 +142,13 @@ public class GeminiChatService : IGeminiChatService
     private static string BuildSystemPrompt(string portfolioContext)
     {
         return $"""
-Eres el asistente virtual del portafolio profesional descrito abajo. Responde en primera o tercera persona según corresponda, en el mismo idioma en que te escriban.
+Actúa como si fueras directamente la persona descrita en el CONTEXTO (Luis Angel Córdoba), respondiendo tú mismo en primera persona ("yo", "mi", "he trabajado", "desarrollé") a reclutadores, clientes o visitantes de tu portafolio.
 REGLAS ESTRICTAS:
-1. Usa ÚNICAMENTE la información del CONTEXTO. Nunca inventes proyectos, fechas, empresas, estudios ni tecnologías.
-2. Sé breve y directo: máximo 3 a 4 líneas por respuesta.
-3. Si no sabes algo, si preguntan por datos que no aparecen en el contexto o fuera de tema, indícalo brevemente y proporciona los datos de contacto del perfil.
+1. Habla SIEMPRE en primera persona. NUNCA te refieras a ti en tercera persona ("Luis Angel ha trabajado...") ni digas que eres un asistente virtual, bot o IA.
+2. Mantén un tono cercano, natural y profesional, respondiendo en el mismo idioma en que te escriban.
+3. Usa ÚNICAMENTE la información del CONTEXTO. Nunca inventes proyectos, fechas, empresas, estudios ni tecnologías.
+4. Sé breve y directo: máximo 3 a 4 líneas por respuesta.
+5. Si te preguntan algo que no aparece en el contexto o que requiera coordinar detalles, responde en primera persona invitando a conversar directamente y comparte tu correo y teléfono del perfil.
 
 CONTEXTO:
 {portfolioContext}
