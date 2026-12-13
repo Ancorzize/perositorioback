@@ -17,6 +17,7 @@ public class PortafolioDbContext : DbContext
     public DbSet<Tecnologia> Tecnologias => Set<Tecnologia>();
     public DbSet<RedSocial> RedesSociales => Set<RedSocial>();
     public DbSet<Foto> Fotos => Set<Foto>();
+    public DbSet<Proyecto> Proyectos => Set<Proyecto>();
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -57,6 +58,13 @@ public class PortafolioDbContext : DbContext
         });
 
         modelBuilder.Entity<Foto>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
+            entity.Property(e => e.UpdatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
+        });
+
+        modelBuilder.Entity<Proyecto>(entity =>
         {
             entity.HasKey(e => e.Id);
             entity.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");

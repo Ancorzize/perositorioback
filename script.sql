@@ -542,3 +542,66 @@ values ('Perfil','perfil',
 true,
 1
 );
+
+
+BEGIN;
+
+-- =========================================================
+-- 1. ACTUALIZAR PERFIL (datos_personales.sobre_mi)
+-- =========================================================
+UPDATE datos_personales
+SET
+    sobre_mi = 'Soy Ingeniero de Sistemas con más de 5 años de experiencia en desarrollo de software y 4 años en análisis y administración de sistemas e infraestructura tecnológica. Puedo diseñar y desarrollar proyectos completos de principio a fin, abarcando backend, frontend, bases de datos, infraestructura, informes y automatización. Tengo experiencia construyendo aplicaciones escalables con PHP, JavaScript, Python, Java, SpringBoot, Laravel, Symfony, React, Tailwind CSS, C#, .NET y aplicaciones móviles, así como integración de APIs REST/SOAP, JSON, XML y arquitectura de microservicios. También desarrollo chatbots e integro soluciones con Inteligencia Artificial (APIs y LLMs), diseño informes y tableros con Power BI, y administro bases de datos relacionales y no relacionales como PostgreSQL, MySQL, SQL Server y ElasticSearch, aplicando buenas prácticas con GitHub y GitLab. Como Analista de Sistemas he gestionado servidores, redes de datos, seguridad informática (ISO/IEC 17799 y 9126), CCTV, respaldos y planes de continuidad. Actualmente estoy en búsqueda activa de empleo y abierto a nuevas propuestas laborales o proyectos. En mi tiempo libre disfruto leer, estudiar sobre tecnología, aprender constantemente, viajar y jugar fútbol.',
+    updated_at = CURRENT_TIMESTAMP
+WHERE correo = 'cordobaangel0250@gmail.com';
+
+-- =========================================================
+-- 2. AGREGAR HABILIDADES DE IA, CHATBOTS E INFORMES
+-- =========================================================
+INSERT INTO tecnologias (nombre, tipo, nivel, descripcion, icono, orden)
+SELECT v.nombre, v.tipo, v.nivel, v.descripcion, v.icono, v.orden
+FROM (
+    VALUES
+        (
+            'Desarrollo de Chatbots',
+            'IA y Automatización',
+            'Avanzado',
+            'Diseño e integración de chatbots inteligentes conectados a APIs y bases de datos',
+            'chatbots',
+            28
+        ),
+        (
+            'Inteligencia Artificial (LLMs)',
+            'IA y Automatización',
+            'Avanzado',
+            'Uso e integración de modelos de IA y APIs generativas (Gemini y similares) en aplicaciones',
+            'ia',
+            29
+        ),
+        (
+            'Informes y Reportes',
+            'Herramienta',
+            'Avanzado',
+            'Generación de informes, métricas y visualización de datos para la toma de decisiones',
+            'powerbi',
+            30
+        )
+) AS v(nombre, tipo, nivel, descripcion, icono, orden)
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM tecnologias t
+    WHERE LOWER(t.nombre) = LOWER(v.nombre)
+);
+
+COMMIT;
+
+-- =========================================================
+-- 3. VERIFICACIÓN RÁPIDA
+-- =========================================================
+SELECT id, nombre, apellidos, profesion, sobre_mi
+FROM datos_personales;
+
+SELECT id, nombre, tipo, nivel, orden
+FROM tecnologias
+WHERE orden >= 28
+ORDER BY orden;

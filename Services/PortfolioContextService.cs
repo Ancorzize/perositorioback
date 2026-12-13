@@ -71,6 +71,21 @@ public class PortfolioContextService : IPortfolioContextService
             .OrderBy(x => x.Orden)
             .ToListAsync(cancellationToken);
 
+        var proyectos = await _context.Proyectos
+            .AsNoTracking()
+            .OrderBy(x => x.Orden)
+            .ThenByDescending(x => x.Destacado)
+            .Select(x => new
+            {
+                x.Nombre,
+                x.Descripcion,
+                x.Fecha,
+                x.UrlDemo,
+                x.UrlRepositorio,
+                x.Destacado
+            })
+            .ToListAsync(cancellationToken);
+
         var sb = new StringBuilder();
 
         if (datos is not null)
@@ -169,6 +184,21 @@ public class PortfolioContextService : IPortfolioContextService
                     fecha = "En curso";
 
                 var line = JoinNonEmpty(" | ", est.Titulo, est.Institucion, fecha, est.Descripcion);
+                if (!string.IsNullOrEmpty(line))
+                    sb.AppendLine($"- {line}");
+            }
+        }
+
+        if (proyectos.Count > 0)
+        {
+            sb.AppendLine("PROYECTOS:");
+            foreach (var proy in proyectos)
+            {
+                var fecha = proy.Fecha.HasValue ? proy.Fecha.Value.Year.ToString() : null;
+                var demo = !string.IsNullOrWhiteSpace(proy.UrlDemo) ? $"Demo: {Clean(proy.UrlDemo)}" : null;
+                var repo = !string.IsNullOrWhiteSpace(proy.UrlRepositorio) ? $"Repo: {Clean(proy.UrlRepositorio)}" : null;
+
+                var line = JoinNonEmpty(" | ", proy.Nombre, fecha, proy.Descripcion, demo, repo);
                 if (!string.IsNullOrEmpty(line))
                     sb.AppendLine($"- {line}");
             }
