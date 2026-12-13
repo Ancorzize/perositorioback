@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using PortafolioApi.Data;
 using PortafolioApi.DTOs.LeadHunter;
 using PortafolioApi.Models;
@@ -11,12 +12,14 @@ namespace PortafolioApi.Services;
 
 public class LeadAnalyzerService : ILeadAnalyzerService
 {
+    public const string LastRunDiagnosticsCacheKey = "LeadHunter_LastRunDiagnostics";
+
     private const string ApiBaseUrl = "https://generativelanguage.googleapis.com/v1beta/models";
     private const string DefaultModel = "gemini-3.5-flash-lite";
     private const string FallbackModel = "gemini-3.5-flash";
     private const string PortfolioUrl = "https://luisangelcordoba.com";
-    private const int MaxJobsPerRun = 8;
-    private const int MinScoreToSave = 7;
+    private const int MaxJobsPerRun = 10;
+    private const int MinScoreToNotify = 6;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -27,6 +30,7 @@ public class LeadAnalyzerService : ILeadAnalyzerService
     private readonly IJobScraperService _scraperService;
     private readonly IPortfolioContextService _portfolioContextService;
     private readonly IHttpClientFactory _httpClientFactory;
+    private readonly IMemoryCache _cache;
     private readonly IConfiguration _configuration;
     private readonly ILogger<LeadAnalyzerService> _logger;
 
@@ -35,6 +39,7 @@ public class LeadAnalyzerService : ILeadAnalyzerService
         IJobScraperService scraperService,
         IPortfolioContextService portfolioContextService,
         IHttpClientFactory httpClientFactory,
+        IMemoryCache cache,
         IConfiguration configuration,
         ILogger<LeadAnalyzerService> logger)
     {
@@ -42,95 +47,139 @@ public class LeadAnalyzerService : ILeadAnalyzerService
         _scraperService = scraperService;
         _portfolioContextService = portfolioContextService;
         _httpClientFactory = httpClientFactory;
+        _cache = cache;
         _configuration = configuration;
         _logger = logger;
     }
 
+    public LeadHunterLastRunDiagnosticsDto? GetLastRunDiagnostics()
+    {
+        return _cache.TryGetValue(LastRunDiagnosticsCacheKey, out LeadHunterLastRunDiagnosticsDto? stats)
+            ? stats
+            : null;
+    }
+
     public async Task<LeadAnalysisRunResultDto> AnalyzeAndSaveLeadsAsync(CancellationToken cancellationToken = default)
     {
-        var scrapedJobs = await _scraperService.FetchRelevantJobsAsync(cancellationToken);
+        var scrapeResult = await _scraperService.FetchRelevantJobsWithStatsAsync(cancellationToken);
+        var scrapedJobs = scrapeResult.Jobs;
+
         var result = new LeadAnalysisRunResultDto
         {
-            ScrapedCount = scrapedJobs.Count
+            ScrapedCount = scrapeResult.Stats.GetOnBoardFetched + scrapeResult.Stats.OtherSourcesFetched,
+            ScrapeStats = scrapeResult.Stats
         };
 
-        if (scrapedJobs.Count == 0)
-            return result;
-
-        var candidateIds = scrapedJobs
-            .Select(j => j.ExternalId)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        var existingIds = await _context.JobLeads
-            .AsNoTracking()
-            .Where(l => candidateIds.Contains(l.ExternalId))
-            .Select(l => l.ExternalId)
-            .ToListAsync(cancellationToken);
-
-        var existingSet = new HashSet<string>(existingIds, StringComparer.OrdinalIgnoreCase);
-
-        var jobsToAnalyze = scrapedJobs
-            .Where(j => !existingSet.Contains(j.ExternalId))
-            .Take(MaxJobsPerRun)
-            .ToList();
-
-        if (jobsToAnalyze.Count == 0)
-            return result;
-
-        var portfolioContext = await _portfolioContextService.GetContextAsync(cancellationToken);
-
-        foreach (var job in jobsToAnalyze)
+        if (scrapedJobs.Count > 0)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            var candidateIds = scrapedJobs
+                .Select(j => j.ExternalId)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
 
-            try
+            var existingIds = await _context.JobLeads
+                .AsNoTracking()
+                .Where(l => candidateIds.Contains(l.ExternalId))
+                .Select(l => l.ExternalId)
+                .ToListAsync(cancellationToken);
+
+            var existingSet = new HashSet<string>(existingIds, StringComparer.OrdinalIgnoreCase);
+
+            var jobsToAnalyze = scrapedJobs
+                .Where(j => !existingSet.Contains(j.ExternalId))
+                .Take(MaxJobsPerRun)
+                .ToList();
+
+            if (jobsToAnalyze.Count > 0)
             {
-                var evaluation = await EvaluateJobWithGeminiAsync(portfolioContext, job, cancellationToken);
-                result.AnalyzedCount++;
+                var portfolioContext = await _portfolioContextService.GetContextAsync(cancellationToken);
 
-                if (evaluation is null)
-                    continue;
-
-                var score = Math.Clamp(evaluation.Score, 1, 10);
-                if (score < MinScoreToSave)
-                    continue;
-
-                var lead = new JobLead
+                foreach (var job in jobsToAnalyze)
                 {
-                    ExternalId = Truncate(job.ExternalId, 200),
-                    Title = Truncate(job.Title, 250),
-                    Company = Truncate(job.Company, 200),
-                    Source = Truncate(job.Source, 100),
-                    JobUrl = Truncate(job.JobUrl, 1000),
-                    ContactEmail = string.IsNullOrWhiteSpace(job.ContactEmail)
-                        ? null
-                        : Truncate(job.ContactEmail, 200),
-                    MatchScore = score,
-                    Summary = Truncate(evaluation.Summary, 500),
-                    DraftSubject = Truncate(evaluation.Subject, 250),
-                    DraftEmailBody = evaluation.EmailBody.Trim(),
-                    Status = JobLeadStatus.PendingApproval,
-                    CreatedAt = DateTime.UtcNow
-                };
+                    cancellationToken.ThrowIfCancellationRequested();
 
-                _context.JobLeads.Add(lead);
-                await _context.SaveChangesAsync(cancellationToken);
+                    try
+                    {
+                        var evaluation = await EvaluateJobWithGeminiAsync(portfolioContext, job, cancellationToken);
+                        result.AnalyzedCount++;
 
-                existingSet.Add(lead.ExternalId);
-                result.SavedLeads.Add(lead);
-                result.SavedCount++;
-            }
-            catch (GeminiApiException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
-            {
-                _logger.LogWarning("Límite de tasa alcanzado en Gemini durante LeadHunter; deteniendo lote actual.");
-                break;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                _logger.LogWarning(ex, "Error analizando la oferta '{ExternalId}' ({Title}).", job.ExternalId, job.Title);
+                        if (evaluation is null)
+                            continue;
+
+                        var score = Math.Clamp(evaluation.Score, 1, 10);
+                        var isNotifiable = score >= MinScoreToNotify;
+
+                        var lead = new JobLead
+                        {
+                            ExternalId = Truncate(job.ExternalId, 200),
+                            Title = Truncate(job.Title, 250),
+                            Company = Truncate(job.Company, 200),
+                            Source = Truncate(job.Source, 100),
+                            JobUrl = Truncate(job.JobUrl, 1000),
+                            ContactEmail = string.IsNullOrWhiteSpace(job.ContactEmail)
+                                ? null
+                                : Truncate(job.ContactEmail, 200),
+                            MatchScore = score,
+                            Summary = Truncate(
+                                string.IsNullOrWhiteSpace(evaluation.Summary)
+                                    ? $"{job.Title} en {job.Company}"
+                                    : evaluation.Summary,
+                                500),
+                            DraftSubject = Truncate(
+                                string.IsNullOrWhiteSpace(evaluation.Subject)
+                                    ? $"Postulación: {job.Title} - Luis Angel Córdoba"
+                                    : evaluation.Subject,
+                                250),
+                            DraftEmailBody = string.IsNullOrWhiteSpace(evaluation.EmailBody)
+                                ? $"Hola equipo de {job.Company}, me interesa la vacante de {job.Title}. Pueden conocer mi experiencia y probar mi portafolio en {PortfolioUrl}."
+                                : evaluation.EmailBody.Trim(),
+                            Status = isNotifiable ? JobLeadStatus.PendingApproval : JobLeadStatus.Ignored,
+                            CreatedAt = DateTime.UtcNow
+                        };
+
+                        _context.JobLeads.Add(lead);
+                        await _context.SaveChangesAsync(cancellationToken);
+
+                        existingSet.Add(lead.ExternalId);
+                        result.SavedLeads.Add(lead);
+                        result.SavedCount++;
+
+                        if (isNotifiable)
+                        {
+                            result.NotifiableLeads.Add(lead);
+                            result.NotifiableCount++;
+                        }
+                    }
+                    catch (GeminiApiException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
+                    {
+                        _logger.LogWarning("Límite de tasa alcanzado en Gemini durante LeadHunter; deteniendo lote actual.");
+                        break;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        _logger.LogWarning(ex, "Error analizando la oferta '{ExternalId}' ({Title}).", job.ExternalId, job.Title);
+                    }
+                }
             }
         }
+
+        var diagnostics = new LeadHunterLastRunDiagnosticsDto
+        {
+            ExecutedAtUtc = DateTime.UtcNow,
+            GetOnBoardFetched = scrapeResult.Stats.GetOnBoardFetched,
+            OtherSourcesFetched = scrapeResult.Stats.OtherSourcesFetched,
+            DiscardedByDuplicate = scrapeResult.Stats.DiscardedByDuplicate,
+            DiscardedByLanguageOrEnglish = scrapeResult.Stats.DiscardedByLanguageOrEnglish,
+            DiscardedByLocationOrStack = scrapeResult.Stats.DiscardedByLocationOrStack,
+            AnalyzedByGemini = result.AnalyzedCount,
+            SavedCount = result.SavedCount,
+            NotifiableCount = result.NotifiableCount
+        };
+
+        _cache.Set(LastRunDiagnosticsCacheKey, diagnostics, new MemoryCacheEntryOptions
+        {
+            AbsoluteExpirationRelativeToNow = TimeSpan.FromDays(7)
+        });
 
         return result;
     }
@@ -191,10 +240,10 @@ public class LeadAnalyzerService : ILeadAnalyzerService
         var systemInstruction =
             "Evalúa la compatibilidad entre el PERFIL del candidato (desarrollador hispanohablante en Colombia) y la OFERTA laboral, y redacta un borrador de correo de postulación.\n" +
             "REGLAS DE PUNTUACIÓN Y REDACCIÓN:\n" +
-            "1. Penaliza con score <= 4 cualquier vacante que esté completamente en inglés o exija hablar inglés fluido/conversacional (B2, C1, bilingüe, fluent/advanced english).\n" +
-            "2. Da prioridad (score >= 7) a vacantes redactadas en español o para empresas de Colombia, LATAM o España que encajen con el stack del perfil (React, .NET, C#, Full Stack, Backend, PHP/Laravel, APIs, PostgreSQL).\n" +
+            "1. Penaliza con score <= 4 cualquier vacante que esté exclusivamente en inglés o que exija hablar inglés fluido/bilingüe/C1/C2.\n" +
+            "2. Da prioridad (score >= 6) a vacantes redactadas en español o para empresas de Colombia, LATAM o España que encajen con el stack del perfil (React, .NET, C#, JavaScript, TypeScript, Node, SQL, PostgreSQL, Full Stack, Backend, Frontend, PHP/Laravel, APIs).\n" +
             "3. Usa SOLO hechos reales del PERFIL (nunca inventes experiencia ni tecnologías).\n" +
-            "4. Redacta SIEMPRE summary, subject y emailBody en ESPAÑOL cercano, profesional y directo.\n" +
+            "4. Redacta SIEMPRE summary, subject y emailBody en ESPAÑOL profesional, cercano y directo.\n" +
             "5. Devuelve ESTRICTAMENTE JSON válido con esta estructura exacta: " +
             "{\"score\":int(1-10),\"summary\":\"resumen en 1 línea en español\",\"subject\":\"asunto corto y profesional en español\",\"emailBody\":\"texto plano en español, máximo 90 palabras, directo, en primera persona, destacando experiencia relevante del perfil y enlazando mi portafolio con chat interactivo en " + PortfolioUrl + "\"}.\n\n" +
             $"PERFIL:\n{portfolioContext}";

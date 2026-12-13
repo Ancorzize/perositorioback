@@ -313,7 +313,21 @@ public class WhatsAppWebhookController : ControllerBase
             return;
         }
 
-        // 4. enviar {id}
+        // 4. recientes / todas
+        if (lower is "recientes" or "todas")
+        {
+            await HandleRecientesAsync(adminNumber, cancellationToken);
+            return;
+        }
+
+        // 5. diagnostico
+        if (lower is "diagnostico" or "diagnóstico")
+        {
+            await HandleDiagnosticoAsync(adminNumber, cancellationToken);
+            return;
+        }
+
+        // 6. enviar {id}
         var enviarMatch = EnviarRegex.Match(text);
         if (enviarMatch.Success && int.TryParse(enviarMatch.Groups[1].Value, out var enviarId))
         {
@@ -363,14 +377,14 @@ public class WhatsAppWebhookController : ControllerBase
 
             var result = await analyzer.AnalyzeAndSaveLeadsAsync(CancellationToken.None);
 
-            foreach (var lead in result.SavedLeads)
+            foreach (var lead in result.NotifiableLeads)
             {
                 await whatsApp.NotifyNewLeadAsync(lead, CancellationToken.None);
             }
 
-            var summary = result.SavedCount > 0
-                ? $"✅ Escaneo finalizado. Se analizaron *{result.AnalyzedCount}* ofertas nuevas y se encontraron *{result.SavedCount}* leads con score ≥ 7."
-                : $"ℹ️ Escaneo finalizado. Se revisaron *{result.ScrapedCount}* vacantes (*{result.AnalyzedCount}* nuevas analizadas) y no hubo nuevos leads con score ≥ 7.";
+            var summary = result.NotifiableCount > 0
+                ? $"✅ Escaneo finalizado. Se analizaron *{result.AnalyzedCount}* vacantes nuevas, se guardaron *{result.SavedCount}* y se notificaron *{result.NotifiableCount}* con score ≥ 6.\nEscribe `recientes` para ver todas las guardadas o `diagnostico` para el detalle."
+                : $"ℹ️ Escaneo finalizado. Se analizaron *{result.AnalyzedCount}* vacantes nuevas (*{result.SavedCount}* guardadas en BD) y ninguna alcanzó score ≥ 6.\nEscribe `recientes` para revisarlas igual o `diagnostico` para ver el desglose.";
 
             await whatsApp.SendTextMessageAsync(adminNumber, summary, cancellationToken: CancellationToken.None);
         }
@@ -429,6 +443,82 @@ public class WhatsAppWebhookController : ControllerBase
 
         sb.AppendLine();
         sb.Append("Usa `enviar {id}`, `ignorar {id}`, `correo {id}: email` o `editar {id}: instrucción`.");
+
+        await _whatsAppService.SendTextMessageAsync(adminNumber, sb.ToString(), cancellationToken: cancellationToken);
+    }
+
+    private async Task HandleRecientesAsync(string adminNumber, CancellationToken cancellationToken)
+    {
+        var recentLeads = await _context.JobLeads
+            .AsNoTracking()
+            .OrderByDescending(l => l.CreatedAt)
+            .ThenByDescending(l => l.Id)
+            .Take(6)
+            .ToListAsync(cancellationToken);
+
+        if (recentLeads.Count == 0)
+        {
+            await _whatsAppService.SendTextMessageAsync(
+                adminNumber,
+                "📭 Todavía no hay vacantes guardadas en la base de datos. Escribe *buscar* para iniciar un escaneo.",
+                cancellationToken: cancellationToken);
+            return;
+        }
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"🕒 *Últimas {recentLeads.Count} vacantes guardadas:*");
+        sb.AppendLine();
+
+        foreach (var lead in recentLeads)
+        {
+            var correo = string.IsNullOrWhiteSpace(lead.ContactEmail)
+                ? $"Sin correo (usa: correo {lead.Id}: email)"
+                : lead.ContactEmail;
+
+            sb.AppendLine($"*#{lead.Id}* | *{lead.Title}* en *{lead.Company}*");
+            sb.AppendLine($"Puntaje IA: {lead.MatchScore}/10 — {lead.Summary}");
+            sb.AppendLine($"Correo: {correo}");
+            sb.AppendLine($"Link: {lead.JobUrl}");
+            sb.AppendLine();
+        }
+
+        await _whatsAppService.SendTextMessageAsync(adminNumber, sb.ToString().TrimEnd(), cancellationToken: cancellationToken);
+    }
+
+    private async Task HandleDiagnosticoAsync(string adminNumber, CancellationToken cancellationToken)
+    {
+        var totalLeads = await _context.JobLeads.AsNoTracking().CountAsync(cancellationToken);
+        var pendingLeads = await _context.JobLeads.AsNoTracking().CountAsync(l => l.Status == JobLeadStatus.PendingApproval, cancellationToken);
+        var sentLeads = await _context.JobLeads.AsNoTracking().CountAsync(l => l.Status == JobLeadStatus.Sent, cancellationToken);
+        var ignoredLeads = await _context.JobLeads.AsNoTracking().CountAsync(l => l.Status == JobLeadStatus.Ignored, cancellationToken);
+
+        var lastRun = _leadAnalyzerService.GetLastRunDiagnostics();
+
+        var sb = new StringBuilder();
+        sb.AppendLine("📊 *Diagnóstico LeadHunter*");
+        sb.AppendLine();
+        sb.AppendLine("*Base de datos:*");
+        sb.AppendLine($"• Total vacantes guardadas: *{totalLeads}*");
+        sb.AppendLine($"• En estado Pending: *{pendingLeads}*");
+        sb.AppendLine($"• Enviadas (Sent): *{sentLeads}*");
+        sb.AppendLine($"• Ignoradas (Ignored): *{ignoredLeads}*");
+        sb.AppendLine();
+
+        if (lastRun is null)
+        {
+            sb.Append("ℹ️ *Último escaneo:* aún no se ha ejecutado ningún escaneo desde el último reinicio. Escribe `buscar` para correr uno ahora.");
+        }
+        else
+        {
+            sb.AppendLine($"*Último escaneo ({lastRun.ExecutedAtUtc:yyyy-MM-dd HH:mm} UTC):*");
+            sb.AppendLine($"• Traídas por Get on Board: *{lastRun.GetOnBoardFetched}*");
+            sb.AppendLine($"• Traídas por otras fuentes (Remotive/Arbeitnow): *{lastRun.OtherSourcesFetched}*");
+            sb.AppendLine($"• Descartadas por duplicados (lote/BD): *{lastRun.DiscardedByDuplicate}*");
+            sb.AppendLine($"• Descartadas por idioma / inglés excluyente: *{lastRun.DiscardedByLanguageOrEnglish}*");
+            sb.AppendLine($"• Descartadas por ubicación / stack / fecha: *{lastRun.DiscardedByLocationOrStack}*");
+            sb.AppendLine($"• Analizadas por Gemini: *{lastRun.AnalyzedByGemini}*");
+            sb.Append($"• Guardadas: *{lastRun.SavedCount}* (notificables score ≥ 6: *{lastRun.NotifiableCount}*)");
+        }
 
         await _whatsAppService.SendTextMessageAsync(adminNumber, sb.ToString(), cancellationToken: cancellationToken);
     }
@@ -575,8 +665,10 @@ public class WhatsAppWebhookController : ControllerBase
         return """
 🤖 *LeadHunter — Comandos disponibles:*
 
-• `buscar` — Escanea nuevas vacantes y te notifica las mejores (score ≥ 7).
+• `buscar` — Escanea nuevas vacantes en español y te notifica las de score ≥ 6.
 • `pendientes` — Lista tus leads pendientes de aprobación.
+• `recientes` (o `todas`) — Muestra las últimas 6 vacantes guardadas con cualquier score.
+• `diagnostico` — Muestra totales en BD y el desglose del último escaneo.
 • `enviar {id}` — Envía el correo del lead indicado.
 • `ignorar {id}` — Descarta el lead indicado.
 • `correo {id}: email@dominio.com` — Asigna o actualiza el correo de contacto.

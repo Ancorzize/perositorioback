@@ -1,6 +1,8 @@
 using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.EntityFrameworkCore;
+using PortafolioApi.Data;
 using PortafolioApi.DTOs.LeadHunter;
 
 namespace PortafolioApi.Services;
@@ -14,18 +16,21 @@ public class JobScraperService : IJobScraperService
     private const string ArbeitnowUrl = "https://www.arbeitnow.com/api/job-board-api";
     private const int MaxDescriptionLength = 1500;
     private const int MaxJobAgeDays = 30;
+    private const int MaxJobsToReturn = 10;
 
     private static readonly string[] GetOnBoardQueries =
     [
+        "desarrollador",
+        "full stack",
+        "backend",
+        "frontend",
         "react",
         "net",
-        "fullstack",
-        "backend",
-        "laravel"
+        "software"
     ];
 
     private static readonly Regex StackKeywordsRegex = new(
-        @"(?i)(\breact\b|(?<!\w)\.net\b|\bdotnet\b|(?<!\w)c#(?!\w)|\bcsharp\b|\bfull[\s-]?stack\b|\bback[\s-]?end\b|\bapis?\b|\bsoftware\s+(developer|engineer)\b|\bdesarrollador\b|\bphp\b|\blaravel\b|\bpostgresql\b|\btypescript\b)",
+        @"(?i)(\breact\b|(?<!\w)\.net\b|\bdotnet\b|(?<!\w)c#(?!\w)|\bcsharp\b|\bjavascript\b|\btypescript\b|\bnode(\.?js)?\b|\bsql\b|\bpostgresql\b|\bapis?\b|\bfull[\s-]?stack\b|\bback[\s-]?end\b|\bfront[\s-]?end\b|\bdesarrollo\s+web\b|\bdesarrollador\b|\bsoftware\s+(developer|engineer)\b|\bphp\b|\blaravel\b)",
         RegexOptions.Compiled);
 
     private static readonly Regex EnglishNotRequiredRegex = new(
@@ -33,11 +38,11 @@ public class JobScraperService : IJobScraperService
         RegexOptions.Compiled);
 
     private static readonly Regex EnglishRequiredRegex = new(
-        @"(?i)(fluent\s+english|english\s+fluency|advanced\s+english|english\s+required|proficient\s+in\s+english|strong\s+english|excellent\s+english|business\s+english|native\s+english|spoken\s+english|conversational\s+english|ingl[eé]s\s+(avanzado|fluido|conversacional|obligatorio|excluyente|indispensable|requerido)|requiere\s+ingl[eé]s|dominio\s+(del\s+)?ingl[eé]s|\bbiling[uü]e\b|\bbilingual\b|\bc1\b|\bc2\b|\bb2\+?\b)",
+        @"(?i)(fluent\s+english|english\s+fluency|advanced\s+english|english\s+required|proficient\s+in\s+english|strong\s+english|excellent\s+english|business\s+english|native\s+english|spoken\s+english|conversational\s+english|ingl[eé]s\s+(avanzado|fluido|conversacional|obligatorio|excluyente|indispensable|requerido)|requiere\s+ingl[eé]s|dominio\s+(del\s+)?ingl[eé]s|\bbiling[uü]e\b|\bbilingual\b|\bc1\b|\bc2\b)",
         RegexOptions.Compiled);
 
     private static readonly Regex SpanishIndicatorsRegex = new(
-        @"(?i)\b(experiencia|desarrollo|desarrollador|requisitos|conocimientos|empresa|equipo|remoto|a[ñn]os|tecnolog[ií]as|trabajo|servicios|soluciones|proyectos|sistemas?|funciones|buscamos|habilidades|ingenier[ií]a|postular|beneficios|contrato|integraci[oó]n|plataformas?)\b",
+        @"(?i)\b(experiencia|desarrollo|desarrollador|requisitos|conocimientos|empresa|equipo|remoto|a[ñn]os|tecnolog[ií]as|trabajo|servicios|soluciones|proyectos|sistemas?|funciones|buscamos|habilidades|ingenier[ií]a|postular|beneficios|contrato|integraci[oó]n|plataformas?|web|aplicaciones)\b",
         RegexOptions.Compiled);
 
     private static readonly Regex LatamColombiaRegex = new(
@@ -77,51 +82,207 @@ public class JobScraperService : IJobScraperService
         ".webp"
     ];
 
+    private readonly PortafolioDbContext _context;
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<JobScraperService> _logger;
 
     public JobScraperService(
+        PortafolioDbContext context,
         IHttpClientFactory httpClientFactory,
         ILogger<JobScraperService> logger)
     {
+        _context = context;
         _httpClientFactory = httpClientFactory;
         _logger = logger;
     }
 
     public async Task<List<ScrapedJobDto>> FetchRelevantJobsAsync(CancellationToken cancellationToken = default)
     {
+        var result = await FetchRelevantJobsWithStatsAsync(cancellationToken);
+        return result.Jobs;
+    }
+
+    public async Task<JobScrapeResultDto> FetchRelevantJobsWithStatsAsync(CancellationToken cancellationToken = default)
+    {
+        var stats = new JobScrapeStatsDto();
+
         var getOnBoardTasks = GetOnBoardQueries
-            .Select(q => FetchFromGetOnBoardAsync(q, cancellationToken))
+            .Select(q => FetchRawFromGetOnBoardAsync(q, cancellationToken))
             .ToList();
 
-        var remotiveTask = FetchFromRemotiveAsync(cancellationToken);
-        var arbeitnowTask = FetchFromArbeitnowAsync(cancellationToken);
+        var remotiveTask = FetchRawFromRemotiveAsync(cancellationToken);
+        var arbeitnowTask = FetchRawFromArbeitnowAsync(cancellationToken);
 
         await Task.WhenAll(getOnBoardTasks.Cast<Task>().Append(remotiveTask).Append(arbeitnowTask));
 
-        var combined = new List<RankedScrapedJob>();
+        var rawCandidates = new List<RawJobCandidate>();
         foreach (var task in getOnBoardTasks)
         {
-            combined.AddRange(await task);
+            var items = await task;
+            stats.GetOnBoardFetched += items.Count;
+            rawCandidates.AddRange(items);
         }
 
-        combined.AddRange(await remotiveTask);
-        combined.AddRange(await arbeitnowTask);
+        var remotiveItems = await remotiveTask;
+        var arbeitnowItems = await arbeitnowTask;
+        stats.OtherSourcesFetched = remotiveItems.Count + arbeitnowItems.Count;
+        rawCandidates.AddRange(remotiveItems);
+        rawCandidates.AddRange(arbeitnowItems);
 
-        return combined
-            .GroupBy(x => x.Job.ExternalId, StringComparer.OrdinalIgnoreCase)
-            .Select(g => g.OrderByDescending(x => x.Priority).First())
-            .OrderByDescending(x => x.Priority)
-            .ThenByDescending(x => x.Job.PublishedAt ?? DateTime.MinValue)
+        // 1. Deduplicación por ExternalId o JobUrl antes de filtrar
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var uniqueCandidates = new List<RawJobCandidate>();
+
+        foreach (var item in rawCandidates)
+        {
+            var normalizedUrl = NormalizeUrlKey(item.JobUrl);
+            if (!seenIds.Add(item.ExternalId) ||
+                (!string.IsNullOrEmpty(normalizedUrl) && !seenUrls.Add(normalizedUrl)))
+            {
+                stats.DiscardedByDuplicate++;
+                continue;
+            }
+
+            uniqueCandidates.Add(item);
+        }
+
+        if (uniqueCandidates.Count == 0)
+        {
+            return new JobScrapeResultDto { Jobs = [], Stats = stats };
+        }
+
+        // 2. Descartar ofertas ya guardadas en la BD (por ExternalId o JobUrl)
+        var candidateExternalIds = uniqueCandidates.Select(c => c.ExternalId).ToList();
+        var candidateUrls = uniqueCandidates
+            .Select(c => c.JobUrl.Trim())
+            .Where(u => !string.IsNullOrEmpty(u))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var existingLeads = await _context.JobLeads
+            .AsNoTracking()
+            .Where(l => candidateExternalIds.Contains(l.ExternalId) || candidateUrls.Contains(l.JobUrl))
+            .Select(l => new { l.ExternalId, l.JobUrl })
+            .ToListAsync(cancellationToken);
+
+        var existingIdSet = new HashSet<string>(
+            existingLeads.Select(l => l.ExternalId),
+            StringComparer.OrdinalIgnoreCase);
+
+        var existingUrlSet = new HashSet<string>(
+            existingLeads.Select(l => NormalizeUrlKey(l.JobUrl)).Where(u => !string.IsNullOrEmpty(u)),
+            StringComparer.OrdinalIgnoreCase);
+
+        // 3. Pre-filtro en C# (0 tokens)
+        var cutoff = DateTime.UtcNow.AddDays(-MaxJobAgeDays);
+        var qualified = new List<RankedScrapedJob>();
+
+        foreach (var item in uniqueCandidates)
+        {
+            var normalizedUrl = NormalizeUrlKey(item.JobUrl);
+            if (existingIdSet.Contains(item.ExternalId) ||
+                (!string.IsNullOrEmpty(normalizedUrl) && existingUrlSet.Contains(normalizedUrl)))
+            {
+                stats.DiscardedByDuplicate++;
+                continue;
+            }
+
+            if (item.PublishedAt.HasValue && item.PublishedAt.Value < cutoff)
+            {
+                stats.DiscardedByLocationOrStack++;
+                continue;
+            }
+
+            // Descartar ofertas estrictamente presenciales fuera de Colombia
+            if (!item.IsRemote && item.Countries.Count > 0 && !item.IsColombia)
+            {
+                stats.DiscardedByLocationOrStack++;
+                continue;
+            }
+
+            var cleanFull = StripHtml(item.RawDescriptionHtml);
+            if (string.IsNullOrWhiteSpace(cleanFull))
+            {
+                stats.DiscardedByLocationOrStack++;
+                continue;
+            }
+
+            var fullText = $"{item.Title} {item.LocationTag} {cleanFull}";
+
+            // Descartar requisitos excluyentes de inglés (salvo "inglés no requerido")
+            if (RequiresExcludingEnglish(fullText))
+            {
+                stats.DiscardedByLanguageOrEnglish++;
+                continue;
+            }
+
+            // Conservar solo ofertas en español o remotas orientadas a LATAM/Colombia
+            var isSpanish = IsSpanishFriendly(item.Title, cleanFull, item.IsGetOnBoard);
+            var isLatamRemote = item.IsRemote && (item.IsColombia || LatamColombiaRegex.IsMatch($"{item.Title} {item.LocationTag}"));
+
+            if (!isSpanish && !isLatamRemote)
+            {
+                stats.DiscardedByLanguageOrEnglish++;
+                continue;
+            }
+
+            // Debe mencionar al menos una tecnología relevante del stack
+            if (!MatchesStack(item.Title, item.Tags, cleanFull))
+            {
+                stats.DiscardedByLocationOrStack++;
+                continue;
+            }
+
+            var descriptionWithLocation = string.IsNullOrWhiteSpace(item.LocationTag)
+                ? cleanFull
+                : $"Ubicación/Modalidad: {item.LocationTag}. {cleanFull}";
+
+            var priority = ComputePriority(
+                item.Title,
+                item.LocationTag,
+                cleanFull,
+                item.IsColombia,
+                item.IsRemote,
+                item.IsGetOnBoard);
+
+            qualified.Add(new RankedScrapedJob(
+                new ScrapedJobDto
+                {
+                    ExternalId = Truncate(item.ExternalId, 200),
+                    Title = Truncate(item.Title, 250),
+                    Company = Truncate(item.Company, 200),
+                    Source = item.Source,
+                    JobUrl = Truncate(item.JobUrl, 1000),
+                    ContactEmail = ExtractEmail($"{item.RawDescriptionHtml} {item.ExtraHtmlForEmail}", cleanFull),
+                    CleanDescription = Truncate(descriptionWithLocation, MaxDescriptionLength),
+                    PublishedAt = item.PublishedAt
+                },
+                priority));
+        }
+
+        // 4. Ordenar por fecha de publicación más reciente y tomar hasta las 10 mejores nuevas
+        var selected = qualified
+            .OrderByDescending(x => x.Job.PublishedAt ?? DateTime.MinValue)
+            .ThenByDescending(x => x.Priority)
+            .Take(MaxJobsToReturn)
             .Select(x => x.Job)
             .ToList();
+
+        stats.SelectedForAnalysis = selected.Count;
+
+        return new JobScrapeResultDto
+        {
+            Jobs = selected,
+            Stats = stats
+        };
     }
 
-    private async Task<List<RankedScrapedJob>> FetchFromGetOnBoardAsync(
+    private async Task<List<RawJobCandidate>> FetchRawFromGetOnBoardAsync(
         string query,
         CancellationToken cancellationToken)
     {
-        var results = new List<RankedScrapedJob>();
+        var results = new List<RawJobCandidate>();
 
         try
         {
@@ -147,8 +308,6 @@ public class JobScraperService : IJobScraperService
                 return results;
             }
 
-            var cutoff = DateTime.UtcNow.AddDays(-MaxJobAgeDays);
-
             foreach (var item in dataElement.EnumerateArray())
             {
                 var id = GetScalarAsString(item, "id");
@@ -160,25 +319,17 @@ public class JobScraperService : IJobScraperService
                     continue;
 
                 var title = GetString(attrs, "title");
+                if (string.IsNullOrWhiteSpace(title))
+                    continue;
+
                 var jobUrl = GetNestedString(item, "links", "public_url");
                 if (string.IsNullOrWhiteSpace(jobUrl))
                     jobUrl = $"https://www.getonbrd.com/jobs/{id}";
 
-                if (string.IsNullOrWhiteSpace(title))
-                    continue;
-
-                var publishedAt = TryParseUnixTimestamp(attrs, "published_at");
-                if (publishedAt.HasValue && publishedAt.Value < cutoff)
-                    continue;
-
                 var isRemote = GetBool(attrs, "remote");
                 var remoteZone = GetString(attrs, "remote_zone");
                 var countries = GetStringArray(attrs, "countries");
-
-                // Descartar ofertas estrictamente presenciales fuera de Colombia
                 var isColombia = countries.Any(c => c.Contains("colombia", StringComparison.OrdinalIgnoreCase));
-                if (!isRemote && countries.Count > 0 && !isColombia)
-                    continue;
 
                 var companyName = ExtractGetOnBoardCompanyName(attrs);
                 var companyRawDesc = ExtractGetOnBoardCompanyDescription(attrs);
@@ -193,41 +344,25 @@ public class JobScraperService : IJobScraperService
                 };
 
                 var combinedRawHtml = string.Join(" ", rawHtmlParts.Where(p => !string.IsNullOrWhiteSpace(p)));
-                var cleanFull = StripHtml(combinedRawHtml);
+                var locationTag = BuildLocationTag(isRemote, remoteZone, countries);
 
-                if (string.IsNullOrWhiteSpace(cleanFull))
-                    continue;
-
-                if (!MatchesStack(title, countries, cleanFull))
-                    continue;
-
-                var locationInfo = BuildLocationTag(isRemote, remoteZone, countries);
-                var fullTextForFilters = $"{title} {locationInfo} {cleanFull}";
-
-                if (RequiresExcludingEnglish(fullTextForFilters))
-                    continue;
-
-                if (!IsSpanishFriendly(title, cleanFull, isGetOnBoard: true))
-                    continue;
-
-                var priority = ComputePriority(title, locationInfo, cleanFull, isColombia, isRemote, isGetOnBoard: true);
-                var descriptionWithLocation = string.IsNullOrWhiteSpace(locationInfo)
-                    ? cleanFull
-                    : $"Ubicación/Modalidad: {locationInfo}. {cleanFull}";
-
-                results.Add(new RankedScrapedJob(
-                    new ScrapedJobDto
-                    {
-                        ExternalId = Truncate($"getonbrd:{id}", 200),
-                        Title = Truncate(title, 250),
-                        Company = Truncate(string.IsNullOrWhiteSpace(companyName) ? "Empresa en Get on Board" : companyName, 200),
-                        Source = "GetOnBoard",
-                        JobUrl = Truncate(jobUrl, 1000),
-                        ContactEmail = ExtractEmail($"{combinedRawHtml} {companyRawDesc}", cleanFull),
-                        CleanDescription = Truncate(descriptionWithLocation, MaxDescriptionLength),
-                        PublishedAt = publishedAt
-                    },
-                    priority));
+                results.Add(new RawJobCandidate
+                {
+                    ExternalId = $"getonbrd:{id}",
+                    Title = title,
+                    Company = string.IsNullOrWhiteSpace(companyName) ? "Empresa en Get on Board" : companyName,
+                    Source = "GetOnBoard",
+                    JobUrl = jobUrl,
+                    RawDescriptionHtml = combinedRawHtml,
+                    ExtraHtmlForEmail = companyRawDesc,
+                    LocationTag = locationTag,
+                    Countries = countries,
+                    Tags = [query],
+                    IsRemote = isRemote,
+                    IsColombia = isColombia,
+                    IsGetOnBoard = true,
+                    PublishedAt = TryParseUnixTimestamp(attrs, "published_at")
+                });
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -238,9 +373,9 @@ public class JobScraperService : IJobScraperService
         return results;
     }
 
-    private async Task<List<RankedScrapedJob>> FetchFromRemotiveAsync(CancellationToken cancellationToken)
+    private async Task<List<RawJobCandidate>> FetchRawFromRemotiveAsync(CancellationToken cancellationToken)
     {
-        var results = new List<RankedScrapedJob>();
+        var results = new List<RawJobCandidate>();
 
         try
         {
@@ -262,8 +397,6 @@ public class JobScraperService : IJobScraperService
                 return results;
             }
 
-            var cutoff = DateTime.UtcNow.AddDays(-MaxJobAgeDays);
-
             foreach (var job in jobsElement.EnumerateArray())
             {
                 var id = GetScalarAsString(job, "id");
@@ -273,41 +406,26 @@ public class JobScraperService : IJobScraperService
                 var location = GetString(job, "candidate_required_location");
                 var rawDescription = GetString(job, "description");
                 var tags = GetStringArray(job, "tags");
-                var publishedAt = TryParseIsoDate(GetString(job, "publication_date"));
 
                 if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(url))
                     continue;
 
-                if (publishedAt.HasValue && publishedAt.Value < cutoff)
-                    continue;
-
-                var cleanFull = StripHtml(rawDescription);
-                if (!MatchesStack(title, tags, cleanFull))
-                    continue;
-
-                var fullText = $"{title} {location} {cleanFull}";
-                if (RequiresExcludingEnglish(fullText))
-                    continue;
-
-                if (!IsSpanishFriendly(title, cleanFull, isGetOnBoard: false))
-                    continue;
-
-                var isColombia = fullText.Contains("colombia", StringComparison.OrdinalIgnoreCase);
-                var priority = ComputePriority(title, location, cleanFull, isColombia, isRemote: true, isGetOnBoard: false);
-
-                results.Add(new RankedScrapedJob(
-                    new ScrapedJobDto
-                    {
-                        ExternalId = Truncate($"remotive:{id}", 200),
-                        Title = Truncate(title, 250),
-                        Company = Truncate(string.IsNullOrWhiteSpace(company) ? "Empresa confidencial" : company, 200),
-                        Source = "Remotive",
-                        JobUrl = Truncate(url, 1000),
-                        ContactEmail = ExtractEmail(rawDescription, cleanFull),
-                        CleanDescription = Truncate(cleanFull, MaxDescriptionLength),
-                        PublishedAt = publishedAt
-                    },
-                    priority));
+                results.Add(new RawJobCandidate
+                {
+                    ExternalId = $"remotive:{id}",
+                    Title = title,
+                    Company = string.IsNullOrWhiteSpace(company) ? "Empresa confidencial" : company,
+                    Source = "Remotive",
+                    JobUrl = url,
+                    RawDescriptionHtml = rawDescription,
+                    LocationTag = location,
+                    Countries = [],
+                    Tags = tags,
+                    IsRemote = true,
+                    IsColombia = location.Contains("colombia", StringComparison.OrdinalIgnoreCase),
+                    IsGetOnBoard = false,
+                    PublishedAt = TryParseIsoDate(GetString(job, "publication_date"))
+                });
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -318,9 +436,9 @@ public class JobScraperService : IJobScraperService
         return results;
     }
 
-    private async Task<List<RankedScrapedJob>> FetchFromArbeitnowAsync(CancellationToken cancellationToken)
+    private async Task<List<RawJobCandidate>> FetchRawFromArbeitnowAsync(CancellationToken cancellationToken)
     {
-        var results = new List<RankedScrapedJob>();
+        var results = new List<RawJobCandidate>();
 
         try
         {
@@ -342,8 +460,6 @@ public class JobScraperService : IJobScraperService
                 return results;
             }
 
-            var cutoff = DateTime.UtcNow.AddDays(-MaxJobAgeDays);
-
             foreach (var job in dataElement.EnumerateArray())
             {
                 var slug = GetString(job, "slug");
@@ -354,41 +470,26 @@ public class JobScraperService : IJobScraperService
                 var isRemote = GetBool(job, "remote");
                 var rawDescription = GetString(job, "description");
                 var tags = GetStringArray(job, "tags");
-                var publishedAt = TryParseUnixTimestamp(job, "created_at");
 
                 if (string.IsNullOrWhiteSpace(slug) || string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(url))
                     continue;
 
-                if (publishedAt.HasValue && publishedAt.Value < cutoff)
-                    continue;
-
-                var cleanFull = StripHtml(rawDescription);
-                if (!MatchesStack(title, tags, cleanFull))
-                    continue;
-
-                var fullText = $"{title} {location} {cleanFull}";
-                if (RequiresExcludingEnglish(fullText))
-                    continue;
-
-                if (!IsSpanishFriendly(title, cleanFull, isGetOnBoard: false))
-                    continue;
-
-                var isColombia = fullText.Contains("colombia", StringComparison.OrdinalIgnoreCase);
-                var priority = ComputePriority(title, location, cleanFull, isColombia, isRemote, isGetOnBoard: false);
-
-                results.Add(new RankedScrapedJob(
-                    new ScrapedJobDto
-                    {
-                        ExternalId = Truncate($"arbeitnow:{slug}", 200),
-                        Title = Truncate(title, 250),
-                        Company = Truncate(string.IsNullOrWhiteSpace(company) ? "Empresa confidencial" : company, 200),
-                        Source = "Arbeitnow",
-                        JobUrl = Truncate(url, 1000),
-                        ContactEmail = ExtractEmail(rawDescription, cleanFull),
-                        CleanDescription = Truncate(cleanFull, MaxDescriptionLength),
-                        PublishedAt = publishedAt
-                    },
-                    priority));
+                results.Add(new RawJobCandidate
+                {
+                    ExternalId = $"arbeitnow:{slug}",
+                    Title = title,
+                    Company = string.IsNullOrWhiteSpace(company) ? "Empresa confidencial" : company,
+                    Source = "Arbeitnow",
+                    JobUrl = url,
+                    RawDescriptionHtml = rawDescription,
+                    LocationTag = location,
+                    Countries = string.IsNullOrWhiteSpace(location) ? [] : [location],
+                    Tags = tags,
+                    IsRemote = isRemote,
+                    IsColombia = location.Contains("colombia", StringComparison.OrdinalIgnoreCase),
+                    IsGetOnBoard = false,
+                    PublishedAt = TryParseUnixTimestamp(job, "created_at")
+                });
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -404,7 +505,6 @@ public class JobScraperService : IJobScraperService
         if (string.IsNullOrWhiteSpace(text))
             return false;
 
-        // Si aclara explícitamente que el inglés no es requerido, permitir la vacante
         if (EnglishNotRequiredRegex.IsMatch(text))
             return false;
 
@@ -416,11 +516,9 @@ public class JobScraperService : IJobScraperService
         var sample = cleanDescription.Length > 1200 ? cleanDescription[..1200] : cleanDescription;
         var spanishMatches = SpanishIndicatorsRegex.Matches($"{title} {sample}").Count;
 
-        // En Get on Board exigimos al menos 2 indicadores de español para descartar anuncios 100% en inglés
         if (isGetOnBoard)
             return spanishMatches >= 2;
 
-        // En APIs internacionales (Remotive/Arbeitnow) exigimos redacción clara en español (≥ 3 indicadores)
         return spanishMatches >= 3;
     }
 
@@ -514,7 +612,7 @@ public class JobScraperService : IJobScraperService
         if (tags.Count > 0 && StackKeywordsRegex.IsMatch(string.Join(' ', tags)))
             return true;
 
-        var descPreview = cleanDescription.Length > 800 ? cleanDescription[..800] : cleanDescription;
+        var descPreview = cleanDescription.Length > 1000 ? cleanDescription[..1000] : cleanDescription;
         return StackKeywordsRegex.IsMatch(descPreview);
     }
 
@@ -546,6 +644,14 @@ public class JobScraperService : IJobScraperService
         }
 
         return null;
+    }
+
+    private static string NormalizeUrlKey(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return string.Empty;
+
+        return url.Trim().TrimEnd('/').ToLowerInvariant();
     }
 
     private static string GetString(JsonElement element, string propertyName)
@@ -650,6 +756,24 @@ public class JobScraperService : IJobScraperService
 
         var trimmed = value.Trim();
         return trimmed.Length <= maxLength ? trimmed : trimmed[..maxLength];
+    }
+
+    private sealed class RawJobCandidate
+    {
+        public string ExternalId { get; init; } = string.Empty;
+        public string Title { get; init; } = string.Empty;
+        public string Company { get; init; } = string.Empty;
+        public string Source { get; init; } = string.Empty;
+        public string JobUrl { get; init; } = string.Empty;
+        public string RawDescriptionHtml { get; init; } = string.Empty;
+        public string ExtraHtmlForEmail { get; init; } = string.Empty;
+        public string LocationTag { get; init; } = string.Empty;
+        public List<string> Countries { get; init; } = [];
+        public List<string> Tags { get; init; } = [];
+        public bool IsRemote { get; init; }
+        public bool IsColombia { get; init; }
+        public bool IsGetOnBoard { get; init; }
+        public DateTime? PublishedAt { get; init; }
     }
 
     private sealed record RankedScrapedJob(ScrapedJobDto Job, int Priority);

@@ -4,7 +4,7 @@ public class LeadHunterBackgroundService : BackgroundService
 {
     private static readonly TimeSpan InitialDelay = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan RunInterval = TimeSpan.FromHours(24);
-    private const int MinScoreToNotify = 7;
+    private const int MinScoreToNotify = 6;
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IConfiguration _configuration;
@@ -65,7 +65,7 @@ public class LeadHunterBackgroundService : BackgroundService
 
             var result = await analyzer.AnalyzeAndSaveLeadsAsync(stoppingToken);
 
-            var leadsToNotify = result.SavedLeads
+            var leadsToNotify = result.NotifiableLeads
                 .Where(l => l.MatchScore >= MinScoreToNotify)
                 .ToList();
 

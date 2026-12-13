@@ -7,4 +7,5 @@ public interface ILeadAnalyzerService
 {
     Task<LeadAnalysisRunResultDto> AnalyzeAndSaveLeadsAsync(CancellationToken cancellationToken = default);
     Task<JobLead> RewriteDraftAsync(JobLead lead, string instruction, CancellationToken cancellationToken = default);
+    LeadHunterLastRunDiagnosticsDto? GetLastRunDiagnostics();
 }
