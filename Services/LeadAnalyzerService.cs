@@ -147,7 +147,7 @@ public class LeadAnalyzerService : ILeadAnalyzerService
 
         var systemInstruction =
             "Reescribe el borrador de correo de postulación siguiendo la instrucción del usuario. " +
-            "Mantén primera persona, tono profesional y máximo 90 palabras en emailBody. " +
+            "Redacta SIEMPRE en español (salvo que la instrucción pida otro idioma), en primera persona, con tono cercano, profesional y directo, y máximo 90 palabras en emailBody. " +
             "Devuelve SOLO JSON válido con las claves: \"subject\" y \"emailBody\".";
 
         var userPrompt =
@@ -189,10 +189,14 @@ public class LeadAnalyzerService : ILeadAnalyzerService
         CancellationToken cancellationToken)
     {
         var systemInstruction =
-            "Evalúa compatibilidad entre el PERFIL del candidato y la OFERTA laboral, y redacta un borrador de correo de postulación. " +
-            "Usa SOLO hechos del PERFIL (no inventes experiencia ni tecnologías). " +
-            "Devuelve ESTRICTAMENTE JSON con esta estructura exacta: " +
-            "{\"score\":int(1-10),\"summary\":\"resumen en 1 línea\",\"subject\":\"asunto corto y profesional\",\"emailBody\":\"texto plano, máximo 90 palabras, directo, en primera persona, en el idioma de la oferta, destacando experiencia relevante del perfil e invitando a probar el chatbot interactivo en " + PortfolioUrl + "\"}.\n\n" +
+            "Evalúa la compatibilidad entre el PERFIL del candidato (desarrollador hispanohablante en Colombia) y la OFERTA laboral, y redacta un borrador de correo de postulación.\n" +
+            "REGLAS DE PUNTUACIÓN Y REDACCIÓN:\n" +
+            "1. Penaliza con score <= 4 cualquier vacante que esté completamente en inglés o exija hablar inglés fluido/conversacional (B2, C1, bilingüe, fluent/advanced english).\n" +
+            "2. Da prioridad (score >= 7) a vacantes redactadas en español o para empresas de Colombia, LATAM o España que encajen con el stack del perfil (React, .NET, C#, Full Stack, Backend, PHP/Laravel, APIs, PostgreSQL).\n" +
+            "3. Usa SOLO hechos reales del PERFIL (nunca inventes experiencia ni tecnologías).\n" +
+            "4. Redacta SIEMPRE summary, subject y emailBody en ESPAÑOL cercano, profesional y directo.\n" +
+            "5. Devuelve ESTRICTAMENTE JSON válido con esta estructura exacta: " +
+            "{\"score\":int(1-10),\"summary\":\"resumen en 1 línea en español\",\"subject\":\"asunto corto y profesional en español\",\"emailBody\":\"texto plano en español, máximo 90 palabras, directo, en primera persona, destacando experiencia relevante del perfil y enlazando mi portafolio con chat interactivo en " + PortfolioUrl + "\"}.\n\n" +
             $"PERFIL:\n{portfolioContext}";
 
         var userPrompt =

@@ -299,7 +299,7 @@ public class WhatsAppWebhookController : ControllerBase
         {
             await _whatsAppService.SendTextMessageAsync(
                 adminNumber,
-                "🔍 Buscando vacantes nuevas en Remotive y Arbeitnow... Te aviso en unos segundos.",
+                "🔍 Buscando vacantes en español (Get on Board, Remotive y Arbeitnow)... Te aviso en unos segundos.",
                 cancellationToken: cancellationToken);
 
             _ = Task.Run(() => RunManualSearchInBackgroundAsync(adminNumber));
