@@ -510,11 +510,16 @@ public class WhatsAppWebhookController : ControllerBase
         }
         else
         {
+            var ctStatusInfo = lastRun.ComputrabajoStatusCode.HasValue
+                ? $"HTTP {lastRun.ComputrabajoStatusCode.Value}, detalles: {lastRun.ComputrabajoDetailsFetched}"
+                : $"detalles: {lastRun.ComputrabajoDetailsFetched}";
+            var fallbackNote = lastRun.RemotiveFallbackUsed ? " (fallback Remotive activo)" : string.Empty;
+
             sb.AppendLine($"*Último escaneo ({lastRun.ExecutedAtUtc:yyyy-MM-dd HH:mm} UTC):*");
-            sb.AppendLine($"• Computrabajo CO: *{lastRun.ComputrabajoFetched}* (detalles leídos: *{lastRun.ComputrabajoDetailsFetched}*)");
+            sb.AppendLine($"• Computrabajo CO: *{lastRun.ComputrabajoFetched}* ({ctStatusInfo})");
             sb.AppendLine($"• Get on Board: *{lastRun.GetOnBoardFetched}*");
             sb.AppendLine($"• RSS Colombia (Magneto/ElEmpleo/LinkedIn): *{lastRun.ColombiaRssFetched}*");
-            sb.AppendLine($"• Otras fuentes (Remotive/Arbeitnow): *{lastRun.OtherSourcesFetched}*");
+            sb.AppendLine($"• Otras fuentes (Remotive/Arbeitnow): *{lastRun.OtherSourcesFetched}*{fallbackNote}");
             sb.AppendLine($"• Descartadas por duplicados (lote/BD): *{lastRun.DiscardedByDuplicate}*");
             sb.AppendLine($"• Descartadas por idioma / inglés excluyente: *{lastRun.DiscardedByLanguageOrEnglish}*");
             sb.AppendLine($"• Descartadas por ubicación / stack / fecha: *{lastRun.DiscardedByLocationOrStack}*");

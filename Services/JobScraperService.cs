@@ -19,11 +19,11 @@ public class JobScraperService : IJobScraperService
 
     private const string GetOnBoardSearchBaseUrl = "https://www.getonbrd.com/api/v0/search/jobs";
     private const string ComputrabajoBaseUrl = "https://co.computrabajo.com";
-    private const string RemotiveUrl = "https://remotive.com/api/remote-jobs?category=software-dev&limit=50";
+    private const string RemotiveUrl = "https://remotive.com/api/remote-jobs?category=software-dev&limit=20";
     private const string ArbeitnowUrl = "https://www.arbeitnow.com/api/job-board-api";
 
     private const int MaxDescriptionLength = 1500;
-    private const int MaxJobAgeDays = 30;
+    private const int MaxJobAgeDays = 14;
     private const int MaxJobsToReturn = 10;
     private const int MaxComputrabajoDetailFetches = 5;
     private const int ComputrabajoDetailDelayMs = 800;
@@ -31,16 +31,18 @@ public class JobScraperService : IJobScraperService
     private static readonly string[] GetOnBoardQueries =
     [
         "desarrollador",
-        "full stack",
-        "backend",
-        "frontend",
         "react",
+        "backend",
+        "full stack",
         "net",
+        "frontend",
         "software"
     ];
 
     private static readonly string[] ComputrabajoSearchUrls =
     [
+        "https://co.computrabajo.com/trabajo-de-desarrollador",
+        "https://co.computrabajo.com/trabajo-de-programador",
         "https://co.computrabajo.com/trabajo-de-desarrollador-full-stack",
         "https://co.computrabajo.com/trabajo-de-desarrollador-net",
         "https://co.computrabajo.com/trabajo-de-desarrollador-react",
@@ -55,16 +57,25 @@ public class JobScraperService : IJobScraperService
 
     private static readonly CultureInfo SpanishCulture = CultureInfo.GetCultureInfo("es-ES");
 
+    private static readonly Regex DevRoleTitleRegex = new(
+        @"(?i)(\bdesarrollador(?:a)?\b|\bdeveloper\b|\bsoftware\b|\bprogramador(?:a)?\b|\bingenier[oa]\b|\bfull[\s-]?stack\b|\bback[\s-]?end\b|\bfront[\s-]?end\b|\bweb\b)",
+        RegexOptions.Compiled);
+
     private static readonly Regex StackKeywordsRegex = new(
-        @"(?i)(\breact\b|(?<!\w)\.net\b|\bdotnet\b|(?<!\w)c#(?!\w)|\bcsharp\b|\bjavascript\b|\btypescript\b|\bnode(\.?js)?\b|\bsql\b|\bpostgresql\b|\bapis?\b|\bfull[\s-]?stack\b|\bback[\s-]?end\b|\bfront[\s-]?end\b|\bdesarrollo\s+web\b|\bdesarrollador\b|\bsoftware\s+(developer|engineer)\b|\bphp\b|\blaravel\b)",
+        @"(?i)(\breact\b|(?<!\w)\.net\b|\bdotnet\b|(?<!\w)c#(?!\w)|\bcsharp\b|\bfull[\s-]?stack\b|\bback[\s-]?end\b|\bfront[\s-]?end\b|\bdesarrollador(?:a)?\s+web\b|\bdesarrollo\s+web\b|\bsoftware\b|\bjavascript\b|\btypescript\b|\bnode(?:\.?js)?\b|\bsql\b|\bpostgresql\b|\bapis?\b|\bphp\b|\blaravel\b|\bjava\b|\bpython\b)",
         RegexOptions.Compiled);
 
     private static readonly Regex EnglishNotRequiredRegex = new(
         @"(?i)(ingl[eé]s\s+no\s+(requerido|necesario|excluyente|obligatorio)|no\s+requiere\s+ingl[eé]s|sin\s+requisito\s+de\s+ingl[eé]s|english\s+not\s+required)",
         RegexOptions.Compiled);
 
+    // Solo descarta si exige explícitamente inglés avanzado (fluent english, english required, C1, C2)
     private static readonly Regex EnglishRequiredRegex = new(
-        @"(?i)(fluent\s+english|english\s+fluency|advanced\s+english|english\s+required|proficient\s+in\s+english|strong\s+english|excellent\s+english|business\s+english|native\s+english|spoken\s+english|conversational\s+english|ingl[eé]s\s+(avanzado|fluido|conversacional|obligatorio|excluyente|indispensable|requerido)|requiere\s+ingl[eé]s|dominio\s+(del\s+)?ingl[eé]s|\bbiling[uü]e\b|\bbilingual\b|\bc1\b|\bc2\b)",
+        @"(?i)(fluent\s+english|english\s+required|\bc1\b|\bc2\b)",
+        RegexOptions.Compiled);
+
+    private static readonly Regex RemotiveAllowedLocationRegex = new(
+        @"(?i)(worldwide|anywhere|latam|latin\s+america|americas|south\s+america|colombia)",
         RegexOptions.Compiled);
 
     private static readonly Regex SpanishIndicatorsRegex = new(
@@ -142,7 +153,6 @@ public class JobScraperService : IJobScraperService
     {
         var stats = new JobScrapeStatsDto();
 
-        // Precargar IDs y URLs existentes en BD para evitar consultar páginas de detalle ya guardadas
         var existingLeads = await _context.JobLeads
             .AsNoTracking()
             .Select(l => new { l.ExternalId, l.JobUrl })
@@ -156,20 +166,27 @@ public class JobScraperService : IJobScraperService
             existingLeads.Select(l => NormalizeUrlKey(l.JobUrl)).Where(u => !string.IsNullOrEmpty(u)),
             StringComparer.OrdinalIgnoreCase);
 
-        // Ejecutar todas las fuentes con aislamiento de errores independiente
+        // Ejecutar fuentes principales en paralelo con aislamiento de errores
         var getOnBoardTask = ScrapeGetOnBoardAllAsync(cancellationToken);
         var computrabajoTask = ScrapeComputrabajoColombiaAsync(existingIdSet, existingUrlSet, stats, cancellationToken);
         var colombiaRssTask = ScrapeColombiaRssFeedsAsync(cancellationToken);
-        var remotiveTask = FetchRawFromRemotiveAsync(cancellationToken);
         var arbeitnowTask = FetchRawFromArbeitnowAsync(cancellationToken);
 
-        await Task.WhenAll(getOnBoardTask, computrabajoTask, colombiaRssTask, remotiveTask, arbeitnowTask);
+        await Task.WhenAll(getOnBoardTask, computrabajoTask, colombiaRssTask, arbeitnowTask);
 
         var getOnBoardItems = await getOnBoardTask;
         var computrabajoItems = await computrabajoTask;
         var colombiaRssItems = await colombiaRssTask;
-        var remotiveItems = await remotiveTask;
         var arbeitnowItems = await arbeitnowTask;
+
+        // Respaldo Remotive si Computrabajo devolvió 403 o 0 resultados (o si hubo pocas ofertas)
+        var remotiveItems = new List<RawJobCandidate>();
+        if (stats.ComputrabajoStatusCode == (int)HttpStatusCode.Forbidden || computrabajoItems.Count == 0)
+        {
+            stats.RemotiveFallbackUsed = true;
+            Console.WriteLine($"[LEADHUNTER] Activando respaldo Remotive (Computrabajo count={computrabajoItems.Count}, HTTP={stats.ComputrabajoStatusCode?.ToString() ?? "N/A"}).");
+            remotiveItems = await FetchRawFromRemotiveAsync(cancellationToken);
+        }
 
         stats.GetOnBoardFetched = getOnBoardItems.Count;
         stats.ComputrabajoFetched = computrabajoItems.Count;
@@ -203,10 +220,11 @@ public class JobScraperService : IJobScraperService
 
         if (uniqueCandidates.Count == 0)
         {
+            LogScrapeSummary(stats);
             return new JobScrapeResultDto { Jobs = [], Stats = stats };
         }
 
-        // 2. Pre-filtro en C# (0 tokens)
+        // 2. Pre-filtro tolerante en C# (0 tokens)
         var cutoff = DateTime.UtcNow.AddDays(-MaxJobAgeDays);
         var qualified = new List<RankedScrapedJob>();
 
@@ -226,8 +244,34 @@ public class JobScraperService : IJobScraperService
                 continue;
             }
 
-            // Descartar ofertas estrictamente presenciales fuera de Colombia
-            if (!item.IsRemote && item.Countries.Count > 0 && !item.IsColombia)
+            // Filtro de ubicación flexible por fuente
+            if (item.IsGetOnBoard)
+            {
+                var isAllowedGetOnBoardLocation =
+                    item.IsRemote ||
+                    item.IsColombia ||
+                    item.IsLatam ||
+                    item.Countries.Count == 0;
+
+                if (!isAllowedGetOnBoardLocation)
+                {
+                    stats.DiscardedByLocationOrStack++;
+                    continue;
+                }
+            }
+            else if (item.IsRemotiveFallback)
+            {
+                var isAllowedRemotiveLocation =
+                    string.IsNullOrWhiteSpace(item.LocationTag) ||
+                    RemotiveAllowedLocationRegex.IsMatch(item.LocationTag);
+
+                if (!isAllowedRemotiveLocation)
+                {
+                    stats.DiscardedByLocationOrStack++;
+                    continue;
+                }
+            }
+            else if (!item.IsRemote && item.Countries.Count > 0 && !item.IsColombia)
             {
                 stats.DiscardedByLocationOrStack++;
                 continue;
@@ -236,31 +280,32 @@ public class JobScraperService : IJobScraperService
             var cleanFull = StripHtml(item.RawDescriptionHtml);
             if (string.IsNullOrWhiteSpace(cleanFull))
             {
-                stats.DiscardedByLocationOrStack++;
-                continue;
+                cleanFull = item.Title;
             }
 
             var fullText = $"{item.Title} {item.LocationTag} {cleanFull}";
 
-            // Descartar requisitos excluyentes de inglés (salvo "inglés no requerido")
+            // Solo descartar por idioma si exige explícitamente inglés avanzado (fluent english, english required, C1, C2)
             if (RequiresExcludingEnglish(fullText))
             {
                 stats.DiscardedByLanguageOrEnglish++;
                 continue;
             }
 
-            // Conservar ofertas en español o remotas orientadas a LATAM/Colombia
-            var isSpanish = IsSpanishFriendly(item.Title, cleanFull, item.IsSpanishSource);
-            var isLatamRemote = item.IsRemote && (item.IsColombia || LatamColombiaRegex.IsMatch($"{item.Title} {item.LocationTag}"));
-
-            if (!isSpanish && !isLatamRemote)
+            // En fuentes internacionales fuera de Remotive fallback (ej. Arbeitnow), requerir español o LATAM/Colombia
+            if (!item.IsSpanishSource && !item.IsRemotiveFallback)
             {
-                stats.DiscardedByLanguageOrEnglish++;
-                continue;
+                var isSpanish = IsSpanishFriendly(item.Title, cleanFull);
+                var isLatam = item.IsColombia || item.IsLatam || LatamColombiaRegex.IsMatch($"{item.Title} {item.LocationTag}");
+                if (!isSpanish && !isLatam)
+                {
+                    stats.DiscardedByLanguageOrEnglish++;
+                    continue;
+                }
             }
 
-            // Debe mencionar al menos una tecnología relevante del stack
-            if (!MatchesStack(item.Title, item.Tags, cleanFull))
+            // Filtro de rol/stack tolerante (OR): palabras de desarrollo en título O stack en título/tags/descripción
+            if (!MatchesRoleOrStack(item.Title, item.Tags, cleanFull))
             {
                 stats.DiscardedByLocationOrStack++;
                 continue;
@@ -294,21 +339,28 @@ public class JobScraperService : IJobScraperService
                 priority));
         }
 
-        // 3. Ordenar por fecha de publicación más reciente y prioridad, limitando a 10 vacantes para Gemini
+        // 3. Priorizar español/Colombia/LATAM y fecha reciente, limitando a 10 vacantes para Gemini
         var selected = qualified
-            .OrderByDescending(x => x.Job.PublishedAt ?? DateTime.MinValue)
-            .ThenByDescending(x => x.Priority)
+            .OrderByDescending(x => x.Priority)
+            .ThenByDescending(x => x.Job.PublishedAt ?? DateTime.MinValue)
             .Take(MaxJobsToReturn)
             .Select(x => x.Job)
             .ToList();
 
         stats.SelectedForAnalysis = selected.Count;
+        LogScrapeSummary(stats);
 
         return new JobScrapeResultDto
         {
             Jobs = selected,
             Stats = stats
         };
+    }
+
+    private static void LogScrapeSummary(JobScrapeStatsDto stats)
+    {
+        Console.WriteLine(
+            $"[LEADHUNTER-SUMMARY] GOB={stats.GetOnBoardFetched} | CT={stats.ComputrabajoFetched}(HTTP:{stats.ComputrabajoStatusCode?.ToString() ?? "N/A"},det:{stats.ComputrabajoDetailsFetched}) | RSS={stats.ColombiaRssFetched} | Other={stats.OtherSourcesFetched}(remFallback:{stats.RemotiveFallbackUsed}) | Dup={stats.DiscardedByDuplicate} | Lang={stats.DiscardedByLanguageOrEnglish} | LocStack={stats.DiscardedByLocationOrStack} | Selected={stats.SelectedForAnalysis}");
     }
 
     private async Task<List<RawJobCandidate>> ScrapeComputrabajoColombiaAsync(
@@ -330,33 +382,43 @@ public class JobScraperService : IJobScraperService
                 try
                 {
                     using var response = await client.GetAsync(searchUrl, cancellationToken);
+                    var statusCode = (int)response.StatusCode;
+                    stats.ComputrabajoStatusCode = statusCode;
+
                     if (!response.IsSuccessStatusCode)
                     {
+                        Console.WriteLine($"[LEADHUNTER-CT] url='{searchUrl}' | StatusCode={statusCode} | Parsed=0");
                         _logger.LogWarning(
                             "Computrabajo Colombia ({Url}) devolvió HTTP {StatusCode}.",
                             searchUrl,
-                            (int)response.StatusCode);
+                            statusCode);
+
+                        // Si el servidor bloquea con 403/429, no insistir con más peticiones
+                        if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests)
+                            break;
+
                         continue;
                     }
 
                     var html = await response.Content.ReadAsStringAsync(cancellationToken);
                     var parsedOffers = ParseComputrabajoListingHtml(html);
+
+                    Console.WriteLine($"[LEADHUNTER-CT] url='{searchUrl}' | StatusCode={statusCode} | Parsed={parsedOffers.Count}");
                     collected.AddRange(parsedOffers);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
+                    Console.WriteLine($"[LEADHUNTER-CT] url='{searchUrl}' | ERROR={ex.Message}");
                     _logger.LogWarning(ex, "Error al consultar listado de Computrabajo ({Url}).", searchUrl);
                 }
             }
 
-            // Deduplicar ofertas de Computrabajo antes de consultar detalles
             var uniqueComputrabajo = collected
                 .GroupBy(c => c.ExternalId, StringComparer.OrdinalIgnoreCase)
                 .Select(g => g.First())
                 .OrderByDescending(c => c.PublishedAt ?? DateTime.MinValue)
                 .ToList();
 
-            // Para las 5 ofertas nuevas más recientes que aún no están en BD, leer la página de detalle
             var candidatesForDetail = uniqueComputrabajo
                 .Where(c =>
                     !existingIds.Contains(c.ExternalId) &&
@@ -421,91 +483,128 @@ public class JobScraperService : IJobScraperService
         doc.LoadHtml(html);
 
         var articles = doc.DocumentNode.SelectNodes("//article[contains(@class, 'box_offer')]");
-        if (articles is null)
+        if (articles is not null && articles.Count > 0)
+        {
+            foreach (var article in articles)
+            {
+                var dataId = article.GetAttributeValue("data-id", string.Empty).Trim();
+                if (string.IsNullOrWhiteSpace(dataId))
+                    dataId = article.GetAttributeValue("id", string.Empty).Trim();
+
+                var titleLink = article.SelectSingleNode(".//a[contains(@class, 'js-o-link')]")
+                                ?? article.SelectSingleNode(".//h2//a[@href]");
+
+                if (titleLink is null)
+                    continue;
+
+                var title = MultiWhitespaceRegex.Replace(WebUtility.HtmlDecode(titleLink.InnerText), " ").Trim();
+                var href = CleanComputrabajoHref(titleLink.GetAttributeValue("href", string.Empty));
+
+                if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(href))
+                    continue;
+
+                var absoluteUrl = BuildAbsoluteComputrabajoUrl(href);
+                if (string.IsNullOrWhiteSpace(dataId))
+                    dataId = ComputeShortHash(absoluteUrl);
+
+                var companyNode = article.SelectSingleNode(".//a[@offer-grid-article-company-url]")
+                                  ?? article.SelectSingleNode(".//p[contains(@class, 'dFlex')]//a")
+                                  ?? article.SelectSingleNode(".//p[contains(@class, 'dFlex')]");
+
+                var company = companyNode is null
+                    ? "Empresa confidencial (Colombia)"
+                    : MultiWhitespaceRegex.Replace(WebUtility.HtmlDecode(companyNode.InnerText), " ").Trim();
+
+                if (string.IsNullOrWhiteSpace(company))
+                    company = "Empresa confidencial (Colombia)";
+
+                var locationNode = article.SelectSingleNode(".//p[contains(@class, 'fs16') and not(contains(@class, 'dFlex'))]//span")
+                                   ?? article.SelectSingleNode(".//p[contains(@class, 'fs16') and not(contains(@class, 'dFlex'))]");
+
+                var location = locationNode is null
+                    ? "Colombia"
+                    : MultiWhitespaceRegex.Replace(WebUtility.HtmlDecode(locationNode.InnerText), " ").Trim();
+
+                if (string.IsNullOrWhiteSpace(location))
+                    location = "Colombia";
+
+                var dateNode = article.SelectSingleNode(".//p[contains(@class, 'fc_aux')]");
+                var dateText = dateNode is null
+                    ? string.Empty
+                    : MultiWhitespaceRegex.Replace(WebUtility.HtmlDecode(dateNode.InnerText), " ").Trim();
+
+                var publishedAt = ParseSpanishRelativeDate(dateText) ?? DateTime.UtcNow.AddDays(-2);
+                var snippetText = $"{title} en {company} ({location}). {dateText}".Trim();
+                var isRemote = snippetText.Contains("remoto", StringComparison.OrdinalIgnoreCase) ||
+                               snippetText.Contains("teletrabajo", StringComparison.OrdinalIgnoreCase);
+
+                results.Add(new RawJobCandidate
+                {
+                    ExternalId = $"computrabajo:{dataId}",
+                    Title = title,
+                    Company = company,
+                    Source = "Computrabajo CO",
+                    JobUrl = absoluteUrl,
+                    RawDescriptionHtml = snippetText,
+                    LocationTag = $"{location}, Colombia",
+                    Countries = ["Colombia"],
+                    Tags = ["Colombia"],
+                    IsRemote = isRemote,
+                    IsColombia = true,
+                    IsSpanishSource = true,
+                    PublishedAt = publishedAt
+                });
+            }
+
+            return results;
+        }
+
+        // Respaldo: enlaces directos js-o-link si el contenedor article cambió
+        var directLinks = doc.DocumentNode.SelectNodes("//a[contains(@class, 'js-o-link')]");
+        if (directLinks is null)
             return results;
 
-        foreach (var article in articles)
+        foreach (var link in directLinks)
         {
-            var dataId = article.GetAttributeValue("data-id", string.Empty).Trim();
-            if (string.IsNullOrWhiteSpace(dataId))
-                dataId = article.GetAttributeValue("id", string.Empty).Trim();
-
-            var titleLink = article.SelectSingleNode(".//h2//a[contains(@class, 'js-o-link')]")
-                            ?? article.SelectSingleNode(".//h2//a[@href]");
-
-            if (titleLink is null)
-                continue;
-
-            var title = WebUtility.HtmlDecode(titleLink.InnerText).Trim();
-            title = MultiWhitespaceRegex.Replace(title, " ");
-
-            var href = titleLink.GetAttributeValue("href", string.Empty).Trim();
+            var title = MultiWhitespaceRegex.Replace(WebUtility.HtmlDecode(link.InnerText), " ").Trim();
+            var href = CleanComputrabajoHref(link.GetAttributeValue("href", string.Empty));
             if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(href))
                 continue;
 
-            // Eliminar fragmentos (#lc=...) para URL limpia y deduplicación consistente
-            var hashIdx = href.IndexOf('#');
-            if (hashIdx >= 0)
-                href = href[..hashIdx];
-
-            var absoluteUrl = href.StartsWith("http", StringComparison.OrdinalIgnoreCase)
-                ? href
-                : $"{ComputrabajoBaseUrl}{(href.StartsWith('/') ? href : "/" + href)}";
-
-            if (string.IsNullOrWhiteSpace(dataId))
-                dataId = ComputeShortHash(absoluteUrl);
-
-            var companyNode = article.SelectSingleNode(".//a[@offer-grid-article-company-url]")
-                              ?? article.SelectSingleNode(".//p[contains(@class, 'dFlex')]//a")
-                              ?? article.SelectSingleNode(".//p[contains(@class, 'dFlex')]");
-
-            var company = companyNode is null
-                ? "Empresa confidencial (Colombia)"
-                : MultiWhitespaceRegex.Replace(WebUtility.HtmlDecode(companyNode.InnerText), " ").Trim();
-
-            if (string.IsNullOrWhiteSpace(company))
-                company = "Empresa confidencial (Colombia)";
-
-            var locationNode = article.SelectSingleNode(".//p[contains(@class, 'fs16') and not(contains(@class, 'dFlex'))]//span")
-                               ?? article.SelectSingleNode(".//p[contains(@class, 'fs16') and not(contains(@class, 'dFlex'))]");
-
-            var location = locationNode is null
-                ? "Colombia"
-                : MultiWhitespaceRegex.Replace(WebUtility.HtmlDecode(locationNode.InnerText), " ").Trim();
-
-            if (string.IsNullOrWhiteSpace(location))
-                location = "Colombia";
-
-            var dateNode = article.SelectSingleNode(".//p[contains(@class, 'fc_aux')]");
-            var dateText = dateNode is null
-                ? string.Empty
-                : MultiWhitespaceRegex.Replace(WebUtility.HtmlDecode(dateNode.InnerText), " ").Trim();
-
-            var publishedAt = ParseSpanishRelativeDate(dateText) ?? DateTime.UtcNow.AddDays(-2);
-
-            var snippetText = $"{title} en {company} ({location}). {dateText}".Trim();
-            var isRemote = snippetText.Contains("remoto", StringComparison.OrdinalIgnoreCase) ||
-                           snippetText.Contains("teletrabajo", StringComparison.OrdinalIgnoreCase);
-
+            var absoluteUrl = BuildAbsoluteComputrabajoUrl(href);
             results.Add(new RawJobCandidate
             {
-                ExternalId = $"computrabajo:{dataId}",
+                ExternalId = $"computrabajo:{ComputeShortHash(absoluteUrl)}",
                 Title = title,
-                Company = company,
+                Company = "Empresa en Computrabajo CO",
                 Source = "Computrabajo CO",
                 JobUrl = absoluteUrl,
-                RawDescriptionHtml = snippetText,
-                LocationTag = $"{location}, Colombia",
+                RawDescriptionHtml = $"{title} en Colombia",
+                LocationTag = "Colombia",
                 Countries = ["Colombia"],
                 Tags = ["Colombia"],
-                IsRemote = isRemote,
+                IsRemote = title.Contains("remoto", StringComparison.OrdinalIgnoreCase),
                 IsColombia = true,
                 IsSpanishSource = true,
-                PublishedAt = publishedAt
+                PublishedAt = DateTime.UtcNow.AddDays(-2)
             });
         }
 
         return results;
+    }
+
+    private static string CleanComputrabajoHref(string href)
+    {
+        var trimmed = href.Trim();
+        var hashIdx = trimmed.IndexOf('#');
+        return hashIdx >= 0 ? trimmed[..hashIdx] : trimmed;
+    }
+
+    private static string BuildAbsoluteComputrabajoUrl(string href)
+    {
+        return href.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+            ? href
+            : $"{ComputrabajoBaseUrl}{(href.StartsWith('/') ? href : "/" + href)}";
     }
 
     private static string ParseComputrabajoDetailHtml(string detailHtml)
@@ -541,6 +640,7 @@ public class JobScraperService : IJobScraperService
                 using var response = await client.SendAsync(request, cancellationToken);
                 if (!response.IsSuccessStatusCode)
                 {
+                    Console.WriteLine($"[LEADHUNTER-RSS] url='{feedUrl}' | StatusCode={(int)response.StatusCode}");
                     _logger.LogWarning("RSS Colombia ({Url}) devolvió HTTP {StatusCode}.", feedUrl, (int)response.StatusCode);
                     continue;
                 }
@@ -550,6 +650,7 @@ public class JobScraperService : IJobScraperService
                     continue;
 
                 var xdoc = XDocument.Parse(xmlContent);
+                var feedCount = 0;
                 foreach (var item in xdoc.Descendants("item"))
                 {
                     var title = item.Element("title")?.Value?.Trim() ?? string.Empty;
@@ -580,7 +681,10 @@ public class JobScraperService : IJobScraperService
                         IsSpanishSource = true,
                         PublishedAt = publishedAt
                     });
+                    feedCount++;
                 }
+
+                Console.WriteLine($"[LEADHUNTER-RSS] StatusCode={(int)response.StatusCode} | Items={feedCount}");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -616,16 +720,19 @@ public class JobScraperService : IJobScraperService
 
         try
         {
-            var url = $"{GetOnBoardSearchBaseUrl}?query={Uri.EscapeDataString(query)}&per_page=15&expand[]=company";
+            var url = $"{GetOnBoardSearchBaseUrl}?query={Uri.EscapeDataString(query)}&per_page=20&expand[]=company";
             var client = _httpClientFactory.CreateClient(HttpClientName);
 
             using var response = await client.GetAsync(url, cancellationToken);
+            var statusCode = (int)response.StatusCode;
+
             if (!response.IsSuccessStatusCode)
             {
+                Console.WriteLine($"[LEADHUNTER-GOB] query='{query}' | StatusCode={statusCode} | RawItems=0");
                 _logger.LogWarning(
                     "Get on Board API (query={Query}) devolvió {StatusCode}.",
                     query,
-                    (int)response.StatusCode);
+                    statusCode);
                 return results;
             }
 
@@ -635,8 +742,13 @@ public class JobScraperService : IJobScraperService
             if (!doc.RootElement.TryGetProperty("data", out var dataElement) ||
                 dataElement.ValueKind != JsonValueKind.Array)
             {
+                Console.WriteLine($"[LEADHUNTER-GOB] query='{query}' | StatusCode={statusCode} | RawItems=0 (sin nodo 'data')");
                 return results;
             }
+
+            var rawCount = dataElement.GetArrayLength();
+            Console.WriteLine($"[LEADHUNTER-GOB] query='{query}' | StatusCode={statusCode} | RawItems={rawCount}");
+            _logger.LogInformation("[LEADHUNTER-GOB] query={Query} StatusCode={StatusCode} RawItems={RawItems}", query, statusCode, rawCount);
 
             foreach (var item in dataElement.EnumerateArray())
             {
@@ -656,10 +768,33 @@ public class JobScraperService : IJobScraperService
                 if (string.IsNullOrWhiteSpace(jobUrl))
                     jobUrl = $"https://www.getonbrd.com/jobs/{id}";
 
-                var isRemote = GetBool(attrs, "remote");
+                var remoteModality = GetString(attrs, "remote_modality");
                 var remoteZone = GetString(attrs, "remote_zone");
                 var countries = GetStringArray(attrs, "countries");
-                var isColombia = countries.Any(c => c.Contains("colombia", StringComparison.OrdinalIgnoreCase));
+                var locationJoined = $"{title} {remoteZone} {string.Join(' ', countries)}";
+
+                var isRemote =
+                    GetBool(attrs, "remote") ||
+                    remoteModality.Contains("remote", StringComparison.OrdinalIgnoreCase) ||
+                    countries.Any(c =>
+                        c.Contains("remote", StringComparison.OrdinalIgnoreCase) ||
+                        c.Contains("remoto", StringComparison.OrdinalIgnoreCase)) ||
+                    title.Contains("remoto", StringComparison.OrdinalIgnoreCase) ||
+                    title.Contains("remote", StringComparison.OrdinalIgnoreCase);
+
+                var isColombia =
+                    countries.Any(c => c.Contains("colombia", StringComparison.OrdinalIgnoreCase)) ||
+                    locationJoined.Contains("colombia", StringComparison.OrdinalIgnoreCase) ||
+                    locationJoined.Contains("medellín", StringComparison.OrdinalIgnoreCase) ||
+                    locationJoined.Contains("medellin", StringComparison.OrdinalIgnoreCase) ||
+                    locationJoined.Contains("bogotá", StringComparison.OrdinalIgnoreCase) ||
+                    locationJoined.Contains("bogota", StringComparison.OrdinalIgnoreCase);
+
+                var isLatam =
+                    isColombia ||
+                    locationJoined.Contains("latam", StringComparison.OrdinalIgnoreCase) ||
+                    locationJoined.Contains("latinoamérica", StringComparison.OrdinalIgnoreCase) ||
+                    locationJoined.Contains("latinoamerica", StringComparison.OrdinalIgnoreCase);
 
                 var companyName = ExtractGetOnBoardCompanyName(attrs);
                 var companyRawDesc = ExtractGetOnBoardCompanyDescription(attrs);
@@ -690,6 +825,8 @@ public class JobScraperService : IJobScraperService
                     Tags = [query],
                     IsRemote = isRemote,
                     IsColombia = isColombia,
+                    IsLatam = isLatam,
+                    IsGetOnBoard = true,
                     IsSpanishSource = true,
                     HasFullDetail = true,
                     PublishedAt = TryParseUnixTimestamp(attrs, "published_at")
@@ -698,6 +835,7 @@ public class JobScraperService : IJobScraperService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            Console.WriteLine($"[LEADHUNTER-GOB] query='{query}' | ERROR={ex.Message}");
             _logger.LogWarning(ex, "Error al consultar ofertas en Get on Board (query={Query}).", query);
         }
 
@@ -712,10 +850,12 @@ public class JobScraperService : IJobScraperService
         {
             var client = _httpClientFactory.CreateClient(HttpClientName);
             using var response = await client.GetAsync(RemotiveUrl, cancellationToken);
+            var statusCode = (int)response.StatusCode;
 
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogWarning("Remotive API devolvió {StatusCode}.", (int)response.StatusCode);
+                Console.WriteLine($"[LEADHUNTER-REMOTIVE] StatusCode={statusCode} | RawItems=0");
+                _logger.LogWarning("Remotive API devolvió {StatusCode}.", statusCode);
                 return results;
             }
 
@@ -727,6 +867,8 @@ public class JobScraperService : IJobScraperService
             {
                 return results;
             }
+
+            Console.WriteLine($"[LEADHUNTER-REMOTIVE] StatusCode={statusCode} | RawItems={jobsElement.GetArrayLength()}");
 
             foreach (var job in jobsElement.EnumerateArray())
             {
@@ -754,6 +896,8 @@ public class JobScraperService : IJobScraperService
                     Tags = tags,
                     IsRemote = true,
                     IsColombia = location.Contains("colombia", StringComparison.OrdinalIgnoreCase),
+                    IsLatam = RemotiveAllowedLocationRegex.IsMatch(location),
+                    IsRemotiveFallback = true,
                     IsSpanishSource = false,
                     HasFullDetail = true,
                     PublishedAt = TryParseIsoDate(GetString(job, "publication_date"))
@@ -845,7 +989,6 @@ public class JobScraperService : IJobScraperService
             else if (host.Contains("computrabajo")) source = "Computrabajo CO";
         }
 
-        // Intentar extraer empresa si el título viene como "Puesto - Empresa | Portal" o "Empresa busca..."
         var company = source;
         var pipeParts = title.Split('|', StringSplitOptions.RemoveEmptyEntries);
         if (pipeParts.Length >= 2)
@@ -911,15 +1054,24 @@ public class JobScraperService : IJobScraperService
         return EnglishRequiredRegex.IsMatch(text);
     }
 
-    private static bool IsSpanishFriendly(string title, string cleanDescription, bool isSpanishSource)
+    private static bool IsSpanishFriendly(string title, string cleanDescription)
     {
         var sample = cleanDescription.Length > 1200 ? cleanDescription[..1200] : cleanDescription;
-        var spanishMatches = SpanishIndicatorsRegex.Matches($"{title} {sample}").Count;
+        return SpanishIndicatorsRegex.Matches($"{title} {sample}").Count >= 2;
+    }
 
-        if (isSpanishSource)
-            return spanishMatches >= 2;
+    private static bool MatchesRoleOrStack(string title, List<string> tags, string cleanDescription)
+    {
+        if (DevRoleTitleRegex.IsMatch(title))
+            return true;
 
-        return spanishMatches >= 3;
+        if (StackKeywordsRegex.IsMatch(title))
+            return true;
+
+        if (tags.Count > 0 && StackKeywordsRegex.IsMatch(string.Join(' ', tags)))
+            return true;
+
+        return StackKeywordsRegex.IsMatch(cleanDescription);
     }
 
     private static int ComputePriority(
@@ -939,7 +1091,7 @@ public class JobScraperService : IJobScraperService
             score += 2;
 
         if (isSpanishSource)
-            score += 3;
+            score += 4;
 
         if (hasFullDetail)
             score += 2;
@@ -1006,18 +1158,6 @@ public class JobScraperService : IJobScraperService
         }
 
         return string.Empty;
-    }
-
-    private static bool MatchesStack(string title, List<string> tags, string cleanDescription)
-    {
-        if (StackKeywordsRegex.IsMatch(title))
-            return true;
-
-        if (tags.Count > 0 && StackKeywordsRegex.IsMatch(string.Join(' ', tags)))
-            return true;
-
-        var descPreview = cleanDescription.Length > 1000 ? cleanDescription[..1000] : cleanDescription;
-        return StackKeywordsRegex.IsMatch(descPreview);
     }
 
     private static string StripHtml(string? html)
@@ -1187,6 +1327,9 @@ public class JobScraperService : IJobScraperService
         public List<string> Tags { get; init; } = [];
         public bool IsRemote { get; init; }
         public bool IsColombia { get; init; }
+        public bool IsLatam { get; init; }
+        public bool IsGetOnBoard { get; init; }
+        public bool IsRemotiveFallback { get; init; }
         public bool IsSpanishSource { get; init; }
         public bool HasFullDetail { get; set; }
         public DateTime? PublishedAt { get; init; }

@@ -19,6 +19,8 @@ public class JobScrapeStatsDto
     public int GetOnBoardFetched { get; set; }
     public int ComputrabajoFetched { get; set; }
     public int ComputrabajoDetailsFetched { get; set; }
+    public int? ComputrabajoStatusCode { get; set; }
+    public bool RemotiveFallbackUsed { get; set; }
     public int ColombiaRssFetched { get; set; }
     public int OtherSourcesFetched { get; set; }
     public int DiscardedByDuplicate { get; set; }
@@ -50,6 +52,8 @@ public class LeadHunterLastRunDiagnosticsDto
     public int GetOnBoardFetched { get; set; }
     public int ComputrabajoFetched { get; set; }
     public int ComputrabajoDetailsFetched { get; set; }
+    public int? ComputrabajoStatusCode { get; set; }
+    public bool RemotiveFallbackUsed { get; set; }
     public int ColombiaRssFetched { get; set; }
     public int OtherSourcesFetched { get; set; }
     public int DiscardedByDuplicate { get; set; }

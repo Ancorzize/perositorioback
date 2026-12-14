@@ -173,6 +173,8 @@ public class LeadAnalyzerService : ILeadAnalyzerService
             GetOnBoardFetched = scrapeResult.Stats.GetOnBoardFetched,
             ComputrabajoFetched = scrapeResult.Stats.ComputrabajoFetched,
             ComputrabajoDetailsFetched = scrapeResult.Stats.ComputrabajoDetailsFetched,
+            ComputrabajoStatusCode = scrapeResult.Stats.ComputrabajoStatusCode,
+            RemotiveFallbackUsed = scrapeResult.Stats.RemotiveFallbackUsed,
             ColombiaRssFetched = scrapeResult.Stats.ColombiaRssFetched,
             OtherSourcesFetched = scrapeResult.Stats.OtherSourcesFetched,
             DiscardedByDuplicate = scrapeResult.Stats.DiscardedByDuplicate,
